@@ -17,12 +17,12 @@ It includes:
 Quiz Royale/
 ├── backend/                     # Spring Boot 4.2 REST + STOMP WebSocket API
 │   ├── src/main/java/.../
-│   │   ├── config/              # SecurityConfig, WebSocketConfig, DataInitializer, DatabaseUrlConfig, GlobalExceptionHandler
+│   │   ├── config/              # SecurityConfig, WebSocketConfig, DataInitializer, DatabaseUrlConfig, PostgresUrlNormalizer, GlobalExceptionHandler
 │   │   ├── controllers/         # REST & STOMP controllers by feature
-│   │   ├── dto/                 # Immutable Java record request/response contracts
+│   │   ├── dto/                 # 25 immutable Java record request/response contracts
 │   │   ├── entities/            # 9 JPA entities (H2 dev / PostgreSQL prod)
 │   │   ├── repositories/        # Spring Data JPA interfaces
-│   │   └── services/            # Business logic, JWT, CSV importer, Battle engine
+│   │   └── services/            # 6 Spring services + PasswordPolicy (JWT, CSV importer, Battle engine)
 │   ├── src/main/resources/
 │   │   ├── application.properties       # Local H2 dev configuration (auto-seeds 200 test questions)
 │   │   ├── application-prod.properties  # PostgreSQL production configuration (SEED_QUESTIONS=false by default)

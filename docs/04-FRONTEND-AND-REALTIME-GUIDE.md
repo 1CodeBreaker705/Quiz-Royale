@@ -194,7 +194,7 @@ Because the key is `Category` (not plain `string`), adding a new subject like `O
 
 `<T>` is just a blank slot where the caller fills in a data shape name (like `AuthResponse`).
 
-Look at `apiFetch` in [services/api.ts](../frontend/src/services/api.ts#L51):
+Look at `apiFetch` in [services/api.ts](../frontend/src/services/api.ts#L52):
 
 ```ts
 async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -261,7 +261,7 @@ export function onUnauthorized(listener: () => void) {
 
 Quiz Royale uses real React/STOMP labels everywhere:
 - `ReactNode` (`App.tsx#L14`, `AuthContext.tsx#L16`, `ThemeContext.tsx#L13`) — Anything React can draw inside `{children}` (HTML tags, text, lists, `null`).
-- `FormEvent` (`AuthPage.tsx#L26`, `DashboardPage.tsx#L59`, `AdminPage.tsx#L124`) — Event given to `<form onSubmit={...}>` so `e.preventDefault()` is typed safely.
+- `FormEvent` (`AuthPage.tsx#L46`, `DashboardPage.tsx#L73,L89`, `AdminPage.tsx#L124`) — Event given to `<form onSubmit={...}>` so `e.preventDefault()` is typed safely.
 - `KeyboardEvent` (`PracticePage.tsx#L161`) — Browser key press event (`e.key`).
 - `IMessage` (`@stomp/stompjs`) — Incoming STOMP message (`frame.body` holds the JSON text).
 
@@ -341,9 +341,9 @@ When running `npm run dev`, React sends requests to `http://localhost:5173/api/.
 ### Reusable Style Dictionary ([components/ui.ts](../frontend/src/components/ui.ts#L1-L53))
 
 Instead of pasting the same 15 Tailwind classes into all 6 pages, shared styles live in `export const ui = { ... }`:
-- **Layout:** `ui.page` (`max-w-[1220px]`), `ui.pageNarrow` (`max-w-[820px]`), `ui.card`, `ui.rosterRow`.
-- **Buttons:** `ui.btnBase`, `ui.btnSm`, `ui.btnPrimary` (purple-to-pink-to-red gradient), `ui.btnSecondary`, `ui.btnDanger`, `ui.btnGhost`, `ui.btnIcon`.
-- **Quiz Buttons & Badges:** `ui.optionIdle`, `ui.optionSelected`, `ui.keycapIdle`, `ui.keycapSelected`, `ui.badgeNeutral`, `ui.badgeAccent`, `ui.badgeSuccess`, `ui.badgeWarn`, `ui.badgeDanger`, `ui.alertBase`.
+- **Layout & Surface Cards:** `ui.page` (`max-w-[1220px]`), `ui.pageNarrow` (`max-w-[820px]`), `ui.card` (light `#ffffff` with `#e5dced` border; dark `#171320` with `#2e253e` border), `ui.rosterRow`, `ui.input` (violet/pink focus ring `#db2777` / `#ec4899`).
+- **Buttons:** `ui.btnBase`, `ui.btnSm`, `ui.btnPrimary` (`#7c3aed` → `#db2777` → `#e11d48` purple-pink-rose gradient), `ui.btnSecondary`, `ui.btnDanger`, `ui.btnGhost`, `ui.btnIcon`.
+- **Quiz Options, Keycaps & Badges:** `ui.optionIdle`, `ui.optionSelected`, `ui.keycapIdle`, `ui.keycapSelected`, `ui.accentGradient`, `ui.accentIcon`, `ui.accentText`, `ui.badgeNeutral`, `ui.badgeAccent`, `ui.badgeSuccess`, `ui.badgeWarn`, `ui.badgeDanger`, `ui.alertBase`.
 
 ---
 
@@ -390,8 +390,12 @@ What happens when any page opens:
    - Uses a `let active = true` flag inside cleanup so unmounted components don't update React state.
 
 ### Top Bar & Pop-Up Notifications
-- **[components/Navbar.tsx](../frontend/src/components/Navbar.tsx#L1-L130):** Returns `null` when signed out, checks `authApi.health()` every `30000ms` to draw the green `API Ready` / red `Offline` pill, shows `Admin Bank` only if `user.role === 'ADMIN'` *(the backend still checks `ROLE_ADMIN` on `/api/admin/**` separately!)*, and provides theme toggle + sign out.
-- **[components/ToastBanner.tsx](../frontend/src/components/ToastBanner.tsx#L1-L43):** Draws auto-closing (`4000ms`) bottom-right pop-up banners for Battle pick confirmations (`Locked in B for Question 1`), disconnect alerts, reconnect notices, and warnings.
+- **[components/Navbar.tsx](../frontend/src/components/Navbar.tsx#L1-L130):**
+  - Returns `null` when signed out (`!user`) so `/auth` renders its full split-screen layout without a top bar.
+  - Polls `authApi.health()` immediately and every `30000ms` (`window.setInterval` with a `mounted` cleanup flag) to draw the `API Ready` / `Offline` status pill (`xl:inline-flex`).
+  - Uses horizontal scrolling (`overflow-x-auto`) on nav links (`Arena`, `Practice`, `Socket Bench`, plus `Admin Bank` shown only when `user.role === 'ADMIN'` — backend `/api/admin/**` still enforces `ROLE_ADMIN` independently).
+  - Includes the `Sun`/`Moon` theme toggle button, `{user.username}` + `{user.role}` chip, and `Sign out` (`logout(); navigate('/auth')`).
+- **[components/ToastBanner.tsx](../frontend/src/components/ToastBanner.tsx#L1-L43):** Fixed bottom-right stack (`role="status"`, `aria-live="polite"`) displaying dismissible `info`, `success`, `warn`, and `error` banners (`BattleRoomPage` keeps the latest `4` and auto-removes each after `4000ms`).
 
 ---
 
@@ -441,54 +445,62 @@ What `apiFetch<T>()` handles automatically on every HTTP call:
 ## Part 5 — Every React Page Explained Top-to-Bottom
 
 ### 1. User Login, Admin Login & User Registration — [AuthPage.tsx](../frontend/src/pages/AuthPage.tsx#L1-L354)
-- Shows Quiz Royale overview (`Practice and battle across DSA, Java, Python, C++, OOPS, DBMS, Operating Systems, Computer Networks, and System Design`, continuous battle timers `30s–30m`, right/wrong & explanations unlocked at session end).
-- Displays **2 primary tabs (`Lines 178-210`):** **User Login** (`expectedRole: 'PLAYER'`) and **Admin Login** (`expectedRole: 'ADMIN'`). Spring Boot enforces `expectedRole` in `UserService.login()`, returning `403 Forbidden` if a `PLAYER` uses the Admin tab or an `ADMIN` uses the User tab.
-- **No Admin registration & no hardcoded shortcut:** **Admin Login** shows login fields only (`ADMIN` accounts come strictly from backend `ADMIN_*` env vars), while only the **User Login** tab provides the `"Register"` toggle (`Lines 333-348`) for creating `PLAYER` accounts.
-- **Live password strength rules & visibility toggle (`Lines 9-25, 268-319`):** During registration, displays a live checklist (`8–128` chars, upper + lower, digit, special char, no spaces, and cannot contain your username), plus an `Eye`/`EyeOff` show-password toggle and per-field backend error rendering (`fieldErrors.username`, `fieldErrors.email`, `fieldErrors.password`).
+- **Split-Screen Layout (`Lines 83–353`):** Left marketing hero (hidden below `lg` screens) summarizes the `9` CS domains, self-paced `30s–30m` battles, timed/untimed practice, and server-verified scoring; right panel renders the sign-in / registration card with a top-right theme toggle button (`Lines 165–173`).
+- **Two Separate Portals (`portal: 'user' | 'admin'`, `Lines 32, 176–209`):** **User Login** sends `expectedRole: 'PLAYER'`; **Admin Login** sends `expectedRole: 'ADMIN'`. `UserService.login()` enforces that choice (`403 Forbidden` on wrong tab).
+- **No Public Admin Registration (`Lines 334–349`):** Only `portal === 'user'` shows the `"Register"` switcher (`userAction: 'login' | 'register'`), while Admin login renders sign-in inputs only (`ADMIN` accounts come strictly from backend env config).
+- **Live Password Checklist & Client Guard (`getPasswordChecks`, `Lines 9–25, 44, 51–58, 292–320`):** Checks all `5` regex conditions (`8–128` chars, uppercase & lowercase, digit, special symbol, no spaces) plus `avoidsUsername` (`trimmedUser.length < 3 || !password.toLowerCase().includes(trimmedUser)`), stopping weak registration submissions before hitting the network, toggling password masking via `showPassword` (`Eye`/`EyeOff`, `Lines 269–287`), and displaying backend `ApiError.fieldErrors` per field (`username`, `email`, `password`).
 
 ### 2. Arena Hub — [DashboardPage.tsx](../frontend/src/pages/DashboardPage.tsx#L1-L363)
-- Loads `questionApi.getCategories()` and `battleApi.listRooms()` together using `Promise.all`.
-- Lets users **Join by 6-char code** (`POST /api/battle/rooms/{code}/join`) or **Create a Room** (`category` defaulting to `'DSA'` or empty string sent as `null` for Mixed, `difficulty`, `questionCount` up to `50` [`5..50`], `durationSeconds` presets **`30s`, `1m`, `3m`, `5m`, `10m`, `30m`**, and `maxPlayers` `2..8`).
-- Lists open/active lobbies with `Rejoin` if you are already inside that room (`isMine`), or `Join` otherwise.
+- **Parallel Data Loading (`loadArena`, `Lines 56–71`):** Calls `Promise.all([questionApi.getCategories(), battleApi.listRooms()])` cleanly in one pass so subject counts and visible rooms appear together.
+- **Join by Room Code (`handleJoinCode`, `Lines 73–87, 159–176`):** Forces uppercase (`toUpperCase()`), enforces `maxLength={6}`, calls `POST /api/battle/rooms/{code}/join`, and navigates straight into `/battle/${joined.roomCode}`.
+- **Create Room Builder (`handleCreateBattle`, `Lines 48–54, 89–107, 178–268`):** Defaults `battleCategory = 'DSA'` (sending `null` when `"Mixed (All Subjects)"` `''` is picked), `battleDifficulty = ''` (`null` for Mixed), `QUESTION_COUNT_OPTIONS` (`5, 10, 15, 20, 25, 30, 40, 50`), `BATTLE_DURATION_OPTIONS` (`30s`, `1m`, `3m`, `5m`, `10m`, `30m`, defaulting `180s`), and `maxPlayers` (`2, 4, 6, 8`, defaulting `4`).
+- **Open Lobbies & Rules Rail (`Lines 272–359`):** Shows all `WAITING` rooms plus any `IN_PROGRESS` room the caller already belongs to; renders `Rejoin` if `isMine` is true (`participants.some(p => p.username === user?.username)`) or `Join` otherwise, alongside summary cards for `+100` scoring, tie-breakers, and the `30s` reconnect grace window.
 
 ### 3. Solo Practice & Subject Stats — [PracticePage.tsx](../frontend/src/pages/PracticePage.tsx#L1-L652)
-Shows one of 4 views depending on `loading`, URL `:sessionId`, and `session.status`:
-1. **Practice Hub & 9-Subject Bank:** Custom launcher (`3` to `50` questions; whole-session `Time Limit` presets `30s`, `1m`, `3m`, `5m`, `10m`, `30m` for `TIMED` or no limit for `UNTIMED`) + 9 subject cards showing Easy/Medium/Hard pill counts, accuracy bars (`statsMap.get(cat.category)`), and one-click **`Quick Drill (5Q)`** buttons.
-2. **Invalid URL Guard:** If `/practice/999` fails to load, shows the error box + `Back to Practice Hub` link rather than hiding the mistake.
-3. **Active Question (Battle-Matched Flow):**
-   - Polls `new Date(session.sessionDeadline).getTime() - Date.now()` every `250ms` (`mm:ss`) so one continuous timer runs across the whole `TIMED` session; hitting `00:00` calls `practiceApi.getSession` automatically to finalize and open the review!
-   - Binds `A–D` / `1–4` keys to select/highlight an option (with zero mid-quiz score or right/wrong feedback) and `Enter` / **`Next Question`** (or **`Finish & View Review`**) to submit `{ selectedOption }` and move forward in **1 click** via `POST /api/practice/{id}/next`.
-4. **Completed Review:** Displays accuracy-colored Final Score (`getScoreBadgeClasses`), Accuracy %, and Battle-style review cards highlighting all `A–D` options (`Correct` green, `Your Pick` red), status (`Correct (+1)`, `Incorrect (+0)`, `Unanswered (Time Expired)`), plus full **`Explanation:`** callouts.
+One page renders `4` states depending on `loading`, URL `:sessionId`, and `session.status`:
+1. **Practice Launcher & 9-Subject Mastery Hub (`Lines 219–423`, when `!sessionId`):**
+   - Loads `questionApi.getCategories()` + `practiceApi.getStats()`, indexing player stats by category in `useMemo` (`statsMap`, `Lines 79–83`).
+   - Left launcher configures `category` (`''` -> `null`), `difficulty`, `mode` (`TIMED` | `UNTIMED`), `questionCount` (`3` to `50`), and `durationSeconds` (`30s`..`30m`, disabled when `UNTIMED`).
+   - Right grid renders all `9` CS subject cards with `E` / `M` / `H` badges, practiced count, gradient accuracy bar, and one-click **`Quick Drill (5Q)`** (`Math.min(5, cat.totalQuestions)`).
+2. **Invalid Session Guard (`Lines 205–217`):** If `/practice/999` errors or returns nothing, renders an alert plus `Back to Practice Hub`.
+3. **Active Session (`Lines 113–175, 553–651`, `status === 'IN_PROGRESS'`):**
+   - **Continuous `250ms` Deadline Clock (`Lines 113–138`):** Computes `Math.max(0, Math.ceil((new Date(sessionDeadline).getTime() - Date.now()) / 1000))` every `250ms`, turns badge/bar red at `<= 10s`, and triggers a `getSession` fetch (`350ms` timeout) at `<= 0` so timed-out sessions auto-finalize cleanly.
+   - **Zero-Spoiler 1-Click Flow & Hotkeys (`Lines 140–175, 605–647`):** Clicking an option sets local `selected` state only (no early right/wrong reveal; players can switch freely). Global `keydown` maps `A–D` / `1–4` to pick an option and `Enter` to call `handleNext()` (`POST /api/practice/{id}/next` with `{ selectedOption }`).
+4. **Completed Review (`Lines 33–45, 425–551`, `status === 'COMPLETED'`):**
+   - `getScoreBadgeClasses()` tones Final Score emerald (`>=75%`), purple (`>=40%`), amber (`>0`), or red (`0`).
+   - Renders every question with **`Correct (+1)`**, **`Incorrect (+0)`**, or **`Unanswered (Time Expired)`**, color-coded `Correct` / `Your Pick` option rows, and full **`Explanation:`** callouts.
 
 > Full request-by-request Practice trace in [06 — Real-Time Practice & Multiplayer Battle Deep Dive](06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md).
 
 ### 4. Live Battle Room — [BattleRoomPage.tsx](../frontend/src/pages/BattleRoomPage.tsx#L1-L961)
-- **Initial Load (`Lines 174-196`):** Loads full room state from `battleApi.getRoom(normalizedCode)`. Enables the STOMP socket (`socketEnabled`, `Line 204`) only while you are a participant in a `WAITING` or `IN_PROGRESS` room.
-- **Auto-Sync & Continuous Whole-Battle Timer (`Lines 282-303`):** Every time `wsStatus === 'connected'` triggers, calls `battleApi.joinRoom(normalizedCode).then(syncFromState)` so missed events or locked picks restore cleanly. While `IN_PROGRESS`, `remainingSec` counts down continuously against `room.matchDeadline` every `250ms` (`mm:ss`) and triggers `battleApi.getRoom` once `0` is reached so every unfinished player's screen finalizes cleanly.
-- **Handling Live Messages & Self-Paced `Next` (`Lines 208-242`, `372-395`):**
-  - `MATCH_STARTED` / `PROGRESS_UPDATED` sync room participants without leaking hidden scores (`score: 0` live) and let each player read their current question independently.
-  - `ack` (`/user/queue/battle`) locks your option pick (`Locked in B for Question 1`) with zero correctness spoilers; you move to the next question ONLY when you click **`Next Question`** / **`Finish Battle`** (`handleNextClick` -> `POST /api/battle/rooms/{code}/next`), or you wait cleanly on a `"Finished — Waiting for Opponents"` card while the battle clock continues.
-  - `MATCH_COMPLETED` loads unlocked final points (`+100`/correct), standings, and `room.review[]` (`questionNumber`, `correct`, `selectedOption`, `correctOption`, `explanation`).
-- **Per-User Colors, Conditional Podium & Top-3 Icons (`Lines 43-125`, `686-935`):**
-  - Each player gets a unique deterministic color palette (`USER_THEMES`) plus distinct visual styling for `"You"` and accuracy color tiers on completed cards/scores.
-  - If there are **`2` users**, the podium shows **`1st` and `2nd` only** (2 columns); if **`> 2` users**, it shows **`1st`, `2nd`, `3rd`** podium cards + full **`1st`, `2nd`, `3rd`, `4th`, ...** table rows.
-  - Rank icons (`Crown` = `1st`, `Medal` = `2nd`, `Award` = `3rd`) render **only on ranks `1`, `2`, and `3`** (never on `host` and never on `4th+`).
+- **Visual Identity & Rank Helpers (`Lines 43–146`):**
+  - `getUserTheme(username)` hashes the player's username (`hash = (hash * 31 + charCode) >>> 0`) into `USER_THEMES` (`6` light/dark-safe color palettes) so every player gets a consistent colored dot, chip, and highlight border across podium, table, and roster.
+  - `renderRankIcon(rank)` renders `Crown` (`1st`), `Medal` (`2nd`), and `Award` (`3rd`) **strictly on top-3 ranks** (never `host` or `4th+`); `formatOrdinal` handles `11th–13th` plus `1st`/`2nd`/`3rd`/`Nth`.
+  - `getPodiumCardClasses(rank)` and `podiumEntries` (`Lines 422–423`) switch conditionally between a **2-column podium (`1st` & `2nd` only)** for 2-player rooms and a **3-card podium (`1st`–`3rd`)** + full table for `>= 3` players.
+- **State Sync, STOMP + REST Architecture & Event Isolation (`Lines 174–395`):**
+  - Initial `loadRoom` fetches `GET /api/battle/rooms/{code}`. `socketEnabled` stays active only while the viewer is a participant in `WAITING` or `IN_PROGRESS` (`Lines 202–205`).
+  - `handleRoomEvent` (`Lines 207–243`) logs events (`eventsLog`, max 20), updates `leaderboard`, and carefully merges `ev.room` **without overwriting** your local `currentQuestion`, `viewerFinished`, or `review` during broadcasts (`Lines 219–226` — because broadcasts come from `viewerUserId = null`). On `MATCH_STARTED`, calls `joinRoom` for Question #1; on `MATCH_COMPLETED`, calls `getRoom` for full unlocked scores and `review[]`.
+  - Whenever `wsStatus === 'connected'` fires (`Lines 282–286`, incl. auto-reconnect), calls `battleApi.joinRoom` to catch up on any missed messages cleanly.
+  - Continuous `250ms` battle clock (`Lines 288–303`) counts down `room.matchDeadline` and waits `-800ms` before falling back to `getRoom` if `MATCH_COMPLETED` broadcast was delayed.
+  - `handleToggleReady` (`Lines 322–333`) and `handleStartMatch` (`Lines 335–347`) attempt STOMP first (`sendReady` / `sendStart`) and automatically fall back to REST `/ready` / `/start` if WebSocket is offline/reconnecting.
+  - `handleAnswerClick` (`Lines 372–380`) sends via STOMP (`/app/room/{code}/answer`), highlights `selectedOption` immediately, waits for private `handleAck` (`Lines 245–264`), and leaves advancement strictly to the **`Next Question`** / **`Finish Battle`** button (`handleNextClick` -> `POST /next`, `Lines 382–394`).
+  - Also includes `copyCode` (`navigator.clipboard`, `Lines 396–399`) and **`Test Drop & Reconnect`** (`simulateDrop()`, `Lines 474–483`) for live testing of the `30s` reconnect flow.
 
 ### 5. Admin Question Bank — [AdminPage.tsx](../frontend/src/pages/AdminPage.tsx#L1-L480)
-- Supports all `9` categories (`DSA`, `JAVA`, `PYTHON`, `CPP`, `OOPS`, `DBMS`, `OPERATING_SYSTEMS`, `COMPUTER_NETWORKS`, `SYSTEM_DESIGN`).
-- Combines server-side filters (`category`, `difficulty` sent to `/api/admin/questions`) with instant client-side text search (`Lines 89-98`).
-- Create/Edit modal (`Lines 361-477`) saves `QuestionRequest` payloads (`POST` / `PUT`) and renders backend `fieldErrors`; Delete removes DB rows cleanly without breaking old quiz snapshots.
-- Bulk CSV panel (`Lines 208-256`) downloads a Sample CSV template (`Blob`) and uploads `.csv` files using `FormData`, showing exact counts (`totalRows`, `importedCount`, `duplicateCount`, `invalidCount`) and per-row errors.
+- **Server + Client Hybrid Filtering (`Lines 69–98, 259–291`):** Changing `filterCategory` or `filterDifficulty` re-queries `/api/admin/questions`; typing in the search bar filters `questions` instantaneously in memory via `useMemo` across `questionText`, `explanation`, and `categoryDisplayName`.
+- **Single Modal for Create & Edit (`Lines 59–63, 100–145, 361–477`):** `editingId === null` calls `POST /api/admin/questions` (`Create`), whereas a numeric ID pre-fills `form` and calls `PUT /api/admin/questions/{id}` (`Edit`), displaying per-field server errors (`fieldErrors.questionText`) cleanly.
+- **Snapshot-Safe Hard Delete (`Lines 147–157`):** Confirms via `window.confirm(...)` reminding admins that old practice/battle snapshots remain intact, then calls `DELETE` and filters the row out locally.
+- **CSV Template Download & Upload (`Lines 159–187, 208–256`):** `downloadTemplate()` constructs a sample CSV `Blob` client-side (no backend call needed) via `URL.createObjectURL` + `revokeObjectURL`; `handleCsvUpload()` sends `FormData` via `questionApi.importCsv` and renders exact `importedCount`, `duplicateCount`, `invalidCount`, and line-numbered `invalidRows` issues.
 
 ### 6. Socket Diagnostics Bench — [SocketTestPage.tsx](../frontend/src/pages/SocketTestPage.tsx#L1-L146)
-- Simple live test tool confirming `/ws` connection, JWT `CONNECT`, public `/app/ping -> /topic/pong`, and private `/app/ping/private -> /user/queue/reply`.
+- Creates its own lightweight `@stomp/stompjs` `Client` pointed at `buildWsUrl()` with JWT `CONNECT`, subscribes to `/topic/pong` and `/user/queue/reply`, disables buttons until `connected === true`, displays STOMP broker errors if rejected, and logs timestamped frame replies live (`Date.now() + Math.random()` unique keys).
 
 ### Helpful Small UI Details Across the Pages
-- **Preventing duplicate React keys (`Date.now() + Math.random()`):** In [BattleRoomPage.tsx](../frontend/src/pages/BattleRoomPage.tsx#L209) and [SocketTestPage.tsx](../frontend/src/pages/SocketTestPage.tsx#L35), events can arrive in the same millisecond, so adding `Math.random()` prevents duplicate React `key` warnings.
+- **Preventing duplicate React keys (`Date.now() + Math.random()`):** In [BattleRoomPage.tsx](../frontend/src/pages/BattleRoomPage.tsx#L167,L209) and [SocketTestPage.tsx](../frontend/src/pages/SocketTestPage.tsx#L35,L42), events can arrive in the same millisecond, so adding `Math.random()` prevents duplicate React `key` warnings.
 - **Two-way answer highlight in Battles ([BattleRoomPage.tsx#L619](../frontend/src/pages/BattleRoomPage.tsx#L619)):** Checks `(currentQuestion.selectedOption ?? selectedOption) === opt` — shows your locked choice immediately on click while waiting for server confirmation (`ack`), AND still restores your saved pick from the database after a refresh/reconnect.
-- **Automatic REST fallback ([BattleRoomPage.tsx#L325-L345](../frontend/src/pages/BattleRoomPage.tsx#L325-L345)):** Clicking Ready or Start tries STOMP first, and automatically falls back to REST `/ready` / `/start` if WebSocket happens to be reconnecting.
+- **Automatic REST fallback ([BattleRoomPage.tsx#L325-L341](../frontend/src/pages/BattleRoomPage.tsx#L325-L341)):** Clicking Ready or Start tries STOMP first, and automatically falls back to REST `/ready` / `/start` if WebSocket happens to be reconnecting.
 - **No jumping countdown numbers (`tabular-nums`):** Countdown clocks (`03:00` / `19s`) and ms timings use CSS `tabular-nums` so every digit keeps equal width and stops timers from shaking sideways.
-- **Clean `/practice/:sessionId` routing ([PracticePage.tsx#L207-L219](../frontend/src/pages/PracticePage.tsx#L207-L219)):** `useParams` reads `:sessionId`, turns it into `Number(sessionId)` to load `/api/practice/{id}`, and shows a clean error card if an unknown session ID is typed in the address bar.
+- **Clean `/practice/:sessionId` routing ([PracticePage.tsx#L205-L217](../frontend/src/pages/PracticePage.tsx#L205-L217)):** `useParams` reads `:sessionId`, turns it into `Number(sessionId)` to load `/api/practice/{id}`, and shows a clean error card if an unknown session ID is typed in the address bar.
 
 ---
 

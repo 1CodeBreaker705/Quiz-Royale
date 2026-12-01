@@ -32,7 +32,7 @@ flowchart TB
     end
 
     subgraph Proxy["Routing Layer (Depends on Environment)"]
-        P_DEV["Local Dev & Compose: Vite :5173<br/>/api -> :8080 | /ws (ws:true) -> :8080"]
+        P_DEV["Local Dev: Vite :5173<br/>/api -> :8080 | /ws (ws:true) -> :8080"]
         P_CLOUD["Cloud (Vercel -> Backend Docker): Direct HTTPS/WSS<br/>VITE_API_BASE_URL + CORS_ALLOWED_ORIGINS"]
     end
 
@@ -60,7 +60,7 @@ flowchart TB
 
         subgraph AppLayers["MVC & Business Logic"]
             CTRL["8 Controllers (6 REST + 2 STOMP)<br/>@Valid Rule Checks + @RestControllerAdvice"]
-            SVC["6 Services (User, Jwt, Question, Import, Practice, Battle)<br/>BattleService: 256 Per-Room Locks + 4-Thread Scheduler + TransactionTemplate"]
+            SVC["6 Spring Services + PasswordPolicy<br/>(User, Jwt, Question, Import, Practice, Battle)<br/>BattleService: 256 Per-Room Locks + 4-Thread Scheduler + TransactionTemplate"]
             REPO["8 Spring Data JPA Repositories"]
             CTRL --> SVC --> REPO
         end
@@ -224,6 +224,22 @@ flowchart LR
     ROLE -- No --> E403["writeJsonError -> 403"]
 ```
 
+### 5.3 Startup PostgreSQL URL Normalization ([DatabaseUrlConfig.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/DatabaseUrlConfig.java) `Lines 1–80` & [PostgresUrlNormalizer.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/PostgresUrlNormalizer.java) `Lines 1–125`)
+
+Managed PostgreSQL hosts such as **Neon**, **Render**, **Supabase**, and **Railway** display connection strings like `postgresql://user:pass@ep-host.neon.tech/neondb?sslmode=require&channel_binding=require`. Even if you only add `jdbc:` in front (`jdbc:postgresql://user:pass@...`), `org.postgresql.Driver` (pgjdbc) parses authority `:password` as a TCP port number (`Integer.parseInt`) and rejects the URL (`Driver org.postgresql.Driver claims to not accept jdbcUrl`).
+
+Quiz Royale prevents this boot crash automatically in two small startup classes:
+
+1. **`PostgresUrlNormalizer.normalize(rawUrl)` ([PostgresUrlNormalizer.java#L28-L72](../backend/src/main/java/com/quizroyale/quiz_royale/config/PostgresUrlNormalizer.java#L28-L72)):**
+   - Returns non-PostgreSQL URLs (such as local dev `jdbc:h2:mem:quiz_royale;DB_CLOSE_DELAY=-1`) completely unchanged with `null` extracted credentials.
+   - Recognizes `postgres://`, `postgresql://`, and `jdbc:postgresql://` (case-insensitive), splits off the authority (`host[:port]` and optional `user:password@`), and strips `user:password@` using `authority.lastIndexOf('@')` to produce clean `jdbc:postgresql://host[:port]/db[?params]`.
+   - Decodes `%XX` UTF-8 escapes via custom `percentDecode()` (`Lines 97–123`) instead of `java.net.URLDecoder` because `URLDecoder` turns literal `+` characters inside passwords into spaces.
+2. **`DatabaseUrlConfig.dataSourceUrlNormalizingPostProcessor(Environment)` ([DatabaseUrlConfig.java#L21-L79](../backend/src/main/java/com/quizroyale/quiz_royale/config/DatabaseUrlConfig.java#L21-L79)):**
+   - Registers a `static @Bean BeanPostProcessor` whose `postProcessBeforeInitialization` runs **after** Spring binds `@ConfigurationProperties` onto `org.springframework.boot.jdbc.autoconfigure.DataSourceProperties` and **before** HikariCP creates the connection pool.
+   - Updates `properties.setUrl(normalized.jdbcUrl())` (logging zero credentials).
+   - Calls `shouldApplyExtractedCredential()` (`Lines 67–78`) so embedded URL credentials populate `username` / `password` **only** when they are blank or still hold `application-prod.properties` fallback defaults (`"quizuser"` / `"quizpass"`) and neither `DB_USER`/`DB_PASSWORD` nor `SPRING_DATASOURCE_USERNAME`/`SPRING_DATASOURCE_PASSWORD` was explicitly configured. Explicitly setting `DB_USER` / `DB_PASSWORD` in your environment always takes priority.
+   - Note on `?channel_binding=require`: pgjdbc `42.7.14`'s `PGPropertyUtil.translatePGServiceToPGProperty` translates `channel_binding` to `PGProperty.CHANNEL_BINDING` (`channelBinding`) cleanly once `user:pass@` is removed.
+
 ---
 
 ## 6. How Login Tokens Work (`JwtService.java`)
@@ -293,11 +309,17 @@ sequenceDiagram
 
 ## 8. Step-by-Step App Flows (Login, Solo Practice & Live Battle)
 
-### Flow A: Registration & Login
+### Flow A: Registration, 4-Layer Password Enforcement & Login
 1. User submits `/auth` form -> sends `POST /api/auth/register` or `/login` (`SecurityConfig` allows `/api/auth/**` publicly).
-2. `@Valid` checks `RegisterRequest` / `LoginRequest` (email format, username 3–50 chars, strong password `8–128` chars with uppercase, lowercase, digit, special character, and no spaces via `PasswordPolicy`). `UserService.register` also blocks passwords containing the user's own username. Any mistake returns `400` with exact field errors via `GlobalExceptionHandler`.
-3. `UserService` trims `username` (keeping uppercase/lowercase as typed) and lowercases `email`, checks if email or username already exists (`409 Conflict`), scrambles password with `BCryptPasswordEncoder` (register) or compares via `passwordEncoder.matches(...)` (login -> `401` on mismatch), generates a 24h JWT, and returns `AuthResponse`.
-4. React's `AuthContext` saves `token` in `localStorage['qr_jwt_token']`. On browser refresh, `AuthContext` calls `GET /api/users/me` — if `401` returns, `services/api.ts` logs the user out cleanly.
+2. **4-Layer Password Complexity Guard (`PasswordPolicy`):**
+   - **Regex breakdown (`^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9\s])\S{8,128}$`):** Lookaheads verify at least one lowercase letter (`(?=.*[a-z])`), one uppercase letter (`(?=.*[A-Z])`), one digit (`(?=.*\d)`), and one non-alphanumeric symbol (`(?=.*[^A-Za-z0-9\s])`), while `\S{8,128}` guarantees `8–128` characters with zero whitespace.
+   - **Layer 1 (Browser live UX):** [AuthPage.tsx#L9-L25](../frontend/src/pages/AuthPage.tsx#L9-L25) shows real-time checkmarks as the player types before submitting.
+   - **Layer 2 (`@Valid` JSON boundary):** `RegisterRequest` validates `@NotBlank @Pattern(regexp = PasswordPolicy.STRONG_PASSWORD_REGEX)`.
+   - **Layer 3 (Service domain rule):** `PasswordPolicy.validateForRegistration` (`UserService.java Line 35`) also rejects any password containing the user's trimmed `username` (when `username.length() >= 3`, case-insensitive).
+   - **Layer 4 (Production startup guard):** [DataInitializer.java#L33-L37](../backend/src/main/java/com/quizroyale/quiz_royale/config/DataInitializer.java#L33-L37) checks `PasswordPolicy.isStrong(adminPassword)` when `app.admin.enforce-strong-password=true` (`prod` profile), refusing to boot if a weak `ADMIN_PASSWORD` was configured.
+3. `@Valid` also checks email format and username `3–50` chars. Any validation failure returns HTTP `400` with per-field `errors` JSON via `GlobalExceptionHandler`.
+4. `UserService` trims `username` (keeping case as typed) and lowercases `email`, checks if email or username already exists (`409 Conflict`), scrambles password with `BCryptPasswordEncoder` (register) or compares via `passwordEncoder.matches(...)` (login -> `401` on mismatch; optional `expectedRole` tab mismatch -> `403`), generates a `24h` JWT, and returns `AuthResponse`.
+5. React's `AuthContext` saves `token` in `localStorage['qr_jwt_token']`. On browser refresh, `AuthContext` calls `GET /api/users/me` — if `401` returns, `services/api.ts` logs the user out cleanly.
 
 ### Flow B: Solo Practice Session
 1. Browser posts `POST /api/practice/start` with JWT. `JwtAuthenticationFilter` loads `User` so `@AuthenticationPrincipal User` receives the caller.
@@ -386,6 +408,16 @@ flowchart LR
 | `GlobalExceptionHandler.handleMissingPart` (`55–62`) | CSV upload missing multipart field `"file"` | `400` `"Missing required upload part 'file'"` |
 | `GlobalExceptionHandler.handleMaxUploadSize` (`64–72`) | Uploaded CSV over `5 MB` limit (`MaxUploadSizeExceededException`) | `413` `"Uploaded CSV file exceeds maximum allowed size (5 MB)"` |
 | `BattleWebSocketController.handleStatusError` (`53–62`) | `ResponseStatusException` inside STOMP `@MessageMapping` handlers | Private STOMP frame sent to `/user/queue/errors` (`{ status, message, timestamp }`) |
+
+### 10.1 Chrome DevTools Debugging Playbook (Extra Info)
+
+1. **Inspecting live STOMP WebSocket messages:** Open Chrome DevTools → **Network** → filter by **WS** → refresh or enter `/battle/:roomCode` → click the `/ws` entry → open the **Messages** tab. You will see exact text frames (`CONNECT`, `SUBSCRIBE`, `SEND`, `MESSAGE`, and `\n` `10s` heartbeats).
+2. **Reading JWT claims safely in Browser Console:** Run `JSON.parse(atob(localStorage.getItem('qr_jwt_token').split('.')[1]))` to inspect `sub` (`username`), `role` (`PLAYER` or `ADMIN`), `iat`, and `exp` timestamps locally *(reminder: Base64 payload is readable by anyone, while the HMAC signature proves nobody forged it)*.
+3. **Telling `401`, `403`, CORS, and STOMP failures apart quickly:**
+   - **Console CORS error before response:** Backend `CORS_ALLOWED_ORIGINS` is missing the exact Vercel `https://...` origin (no trailing `/`), or backend server is asleep/offline.
+   - **HTTP `401` on `/api/**`:** Missing or expired `Authorization: Bearer <jwt>` (`JwtAuthenticationFilter` / `SecurityConfig`).
+   - **HTTP `403` on `/api/admin/**` or `/api/auth/login`:** Account lacks `ROLE_ADMIN`, or user signed in on the wrong portal tab (`PLAYER` vs. `ADMIN`).
+   - **STOMP error frame or closed `/ws` right after opening:** `WebSocketConfig` rejected `allowedOriginPatterns` during HTTP `Upgrade`, or `JwtStompAuthInterceptor` rejected missing/expired JWT in STOMP `CONNECT` headers.
 
 ---
 

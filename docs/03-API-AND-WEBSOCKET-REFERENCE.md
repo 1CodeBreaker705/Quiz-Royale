@@ -1,4 +1,4 @@
-# 03 — All 8 Controllers, All 25 Request/Response Shapes & All 6 Services (Complete Reference)
+# 03 — All 8 Controllers, All 25 Request/Response Shapes & All 7 Service Files (Complete Reference)
 
 This file lists every URL endpoint, live STOMP message channel, validation rule, JSON example, data `record` shape, and service business rule in Quiz Royale — explained in clear everyday English so you know exactly what goes in, what comes out, and why every rule exists.
 
@@ -8,7 +8,7 @@ This file lists every URL endpoint, live STOMP message channel, validation rule,
 1. [How Error JSON Always Looks](#1-how-error-json-always-looks)
 2. [All 8 Controllers & Real Request / Response Examples](#2-all-8-controllers--real-request--response-examples)
 3. [All 25 Top-Level `record` Shapes (`dto/`) & Validation Rules](#3-all-25-top-level-record-shapes-dto--validation-rules)
-4. [All 6 Services — Locking, Timers, CSV Reading & Scoring Explained](#4-all-6-services--locking-timers-csv-reading--scoring-explained)
+4. [All 7 Service Files (`6` Spring `@Service` Beans + `PasswordPolicy`) — Method-by-Method Guide](#4-all-7-service-files-6-spring-service-beans--passwordpolicy--method-by-method-guide)
 
 ---
 
@@ -361,7 +361,7 @@ All **25 top-level DTO records** inside `dto/` are read-only Java `record` conta
 10. **`PracticeAnswerRequest`**: `@NotNull OptionChoice selectedOption`.
 11. **`PracticeQuestionView`**: `(int questionNumber, String questionText, optionA..D, category, categoryDisplayName, difficulty, boolean answered, String selectedOption, String correctOption, String explanation, Boolean correct, Boolean timedOut)` — keeps `correctOption`, `explanation`, `correct`, and `timedOut` as `null` until the session reaches `COMPLETED`.
 12. **`PracticeSessionResponse`**: `(Long sessionId, String mode, String status, String category, String difficulty, int totalQuestions, int currentQuestionIndex, int answeredCount, int score, double accuracyPercentage, Integer durationSeconds, Instant sessionDeadline, Long remainingSeconds, PracticeQuestionView currentQuestion, List<PracticeQuestionView> review)` (keeps `score = 0`, `accuracyPercentage = 0.0`, and `review = []` while `IN_PROGRESS`; unlocks everything on `COMPLETED`).
-13. **`PracticeAnswerFeedbackResponse`**: `(Long sessionId, int questionNumber, boolean accepted, String selectedOption, int totalQuestions, boolean hasNextQuestion)` (spoiler-free confirmation without leaking correctness/explanation).
+13. **`PracticeAnswerFeedbackResponse`**: `(Long sessionId, int questionNumber, boolean accepted, String selectedOption, int totalQuestions, boolean hasNextQuestion)` (spoiler-free confirmation without leaking correctness/explanation — used by `POST /api/practice/{id}/answer`, while React's UI uses `POST /api/practice/{id}/next` with `{ selectedOption }` to record and advance in 1 click).
 14. **`CategoryStatsResponse`**: `(String category, String displayName, long answeredCount, long correctCount, double accuracyPercentage)` (computes `0.1%` rounded accuracy automatically).
 
 ### Live Battle (`dto/battle/` — 9 records)
@@ -381,65 +381,71 @@ All **25 top-level DTO records** inside `dto/` are read-only Java `record` conta
 
 ---
 
-## 4. All 6 Services — Locking, Timers, CSV Reading & Scoring Explained
+## 4. All 7 Service Files (`6` Spring `@Service` Beans + `PasswordPolicy`) — Method-by-Method Guide
 
-### 4.1 [UserService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/user/UserService.java) (`Lines 1–98`) & [PasswordPolicy.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/user/PasswordPolicy.java)
-- **`register` (`Lines 30–58`):** Trims extra spaces on `username` (keeping case as entered), lowercases `email`, enforces `PasswordPolicy.validateForRegistration` (complexity + blocking passwords containing the user's own username), returns `409 Conflict` if email or username exists, scrambles password via `BCrypt`, saves `Role.PLAYER`, and returns a 24h JWT inside `AuthResponse`. Note that `RegisterRequest` takes no `role` field and public registration never grants `ADMIN` — `ADMIN` users are created at startup from env vars by `DataInitializer` (see [Architecture § 9.1](01-ARCHITECTURE-AND-FLOW.md#91-startup-database-seeding-datainitializerjava-lines-159)).
-- **`login` (`Lines 58–80`):** Calls `findByUsernameOrEmail(identifier, identifier.toLowerCase())` (so users can log in with exact username OR email in any case), verifies password via `passwordEncoder.matches` (`401` on mismatch), and checks optional `expectedRole` (`403 Forbidden` if a `PLAYER` uses the **Admin Login** tab or an `ADMIN` uses the **User Login** tab).
-- **`getAllUsers` / `getUserById` (`Lines 82–95`):** Admin-only reads converted to `UserResponse`.
+`backend/.../services/` holds **`7` Java files**: **`6` Spring `@Service` beans** plus the static **`PasswordPolicy`** helper shared across DTO validation, registration, and `DataInitializer`.
 
-### 4.2 [JwtService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/user/JwtService.java) (`Lines 1–89`)
-Covered line-by-line in [01-ARCHITECTURE-AND-FLOW.md § 6](01-ARCHITECTURE-AND-FLOW.md#6-how-login-tokens-work-jwtservicejava).
+### 4.1 [PasswordPolicy.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/user/PasswordPolicy.java) (`Lines 1–40`)
+- **`STRONG_PASSWORD_REGEX` (`Lines 14–15`):** `^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9\s])\S{8,128}$` — enforces `8–128` non-whitespace characters containing at least one lowercase letter, uppercase letter, digit, and special character.
+- **`isStrong(password)` (`Lines 24–26`):** Null-safe regex check reused by `DataInitializer` at production boot (`ADMIN_PASSWORD`).
+- **`validateForRegistration(password, normalizedUsername)` (`Lines 28–39`):** Calls `isStrong`, then checks (for usernames `>= 3` chars) that `password.toLowerCase(Locale.ROOT)` does not contain `normalizedUsername.toLowerCase(Locale.ROOT)` (`400 Bad Request` otherwise).
 
-### 4.3 [QuestionService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/question/QuestionService.java) (`Lines 1–148`)
-- **`createQuestion` / `updateQuestion` (`Lines 29–103`):** Turns extra spaces/tabs into single spaces (`normalizeText`: `trim().replaceAll("\\s+", " ")`), rejects duplicates ignoring case (`409` on create; on edit uses `existsByQuestionTextIgnoreCaseAndIdNot` so updating an option doesn't clash with the question's own text!), and trims option/explanation strings cleanly inside `@Transactional`.
-- **`findMatchingEntities` (`Lines 61–72`):** Picks the matching repository filter (`category` + `difficulty`, `category` only, `difficulty` only, or all) sorted newest first.
-- **`getCategorySummaries` (`Lines 113–143`):** Runs **one** SQL `GROUP BY` query (`countGroupedByCategoryAndDifficulty()`), groups counts in an `EnumMap`, and returns all `9` subjects with `easyCount`, `mediumCount`, `hardCount`, and `totalQuestions`.
+### 4.2 [UserService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/user/UserService.java) (`Lines 1–98`)
+- **`register` (`Lines 30–58`):** Trims extra spaces on `username` (keeping case as entered), lowercases `email`, enforces `PasswordPolicy.validateForRegistration`, returns `409 Conflict` if email or username exists, scrambles password via `BCrypt`, saves `User.Role.PLAYER`, and returns a `24h` JWT inside `AuthResponse`. Public registration never accepts or assigns `ADMIN` — Admins come strictly from env vars via `DataInitializer` ([Architecture § 9.1](01-ARCHITECTURE-AND-FLOW.md#91-startup-database-seeding-datainitializerjava-lines-159)).
+- **`login` (`Lines 60–82`):** Calls `findByUsernameOrEmail(identifier, identifier.toLowerCase())` (log in with exact username OR case-insensitive email), verifies password via `passwordEncoder.matches` (`401` on mismatch), and checks optional `expectedRole` (`403 Forbidden` if a `PLAYER` uses the **Admin Login** tab or an `ADMIN` uses the **User Login** tab).
+- **`getAllUsers` / `getUserById` (`Lines 84–97`):** `@Transactional(readOnly = true)` Admin queries mapped to `UserResponse` (`404` on unknown ID).
 
-### 4.4 [QuestionImportService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/question/QuestionImportService.java) (`Lines 1–284`)
+### 4.3 [JwtService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/user/JwtService.java) (`Lines 1–89`)
+- **`getSigningKey` (`Lines 28–37`):** Lazily Base64-decodes `jwt.secret` once into an HMAC `SecretKey` cached in `volatile` fields so concurrent worker threads share it safely and test secret overrides refresh automatically.
+- **`generateToken` (`Lines 39–51`):** Signs JWT with `subject = username`, custom claims `userId` & `role`, `issuedAt`, and `expiration` (`+86400000ms`).
+- **`extractUsernameIfValid` / `isTokenValid` (`Lines 61–88`):** Parses signed claims once, verifies signature and `!expiration.before(new Date())`, and catches `JwtException | IllegalArgumentException` to return `null`/`false` instead of crashing. *(Full walkthrough: [01-ARCHITECTURE-AND-FLOW.md § 6](01-ARCHITECTURE-AND-FLOW.md#6-how-login-tokens-work-jwtservicejava).)*
 
-Used by **both** startup seeding ([DataInitializer.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/DataInitializer.java)) and `POST /api/admin/questions/import` (`AdminQuestionController`):
+### 4.4 [QuestionService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/question/QuestionService.java) (`Lines 1–148`)
+- **`createQuestion` (`Lines 29–51`):** Collapses extra whitespace via `normalizeText` (`trim().replaceAll("\\s+", " ")`), rejects duplicates ignoring case (`409 Conflict`), trims options/explanation, and saves inside `@Transactional`.
+- **`getQuestions` / `findMatchingEntities` (`Lines 53–72`):** `@Transactional(readOnly = true)` — picks the exact JPA query for `(category, difficulty)`, `(category)`, `(difficulty)`, or `all`, ordered newest `id DESC`. Also reused directly by `PracticeService` and `BattleService` when drawing questions.
+- **`getQuestionById` / `updateQuestion` / `deleteQuestion` (`Lines 74–111`):** Loads or deletes by ID (`404` if missing); on update uses `existsByQuestionTextIgnoreCaseAndIdNot` (`Line 87`) so editing options on an existing question never conflicts with itself!
+- **`getCategorySummaries` (`Lines 113–143`):** Executes **one** SQL `GROUP BY` query (`countGroupedByCategoryAndDifficulty()`), populates an `EnumMap`, and returns all `9` subjects (`totalQuestions`, `easyCount`, `mediumCount`, `hardCount`).
 
-1. **Uploaded File Wrapper (`importCsvFile`, `Lines 41–52`):** Rejects null or empty files (`400 BAD_REQUEST`) and opens the byte stream for `importFromStream`.
-2. **One-Query Duplicate Table (`Lines 54–60`):** Calls `questionRepository.findAllLowercaseQuestionTexts()` once into a Java `HashSet<String> seenKeys`. Checking duplicates against both saved DB questions AND earlier lines in the uploaded CSV happens in memory without firing slow queries per row.
-3. **Header & Invisible Excel Marker Check (`Lines 64–75, 165–180`):** Strips the invisible `\uFEFF` marker (UTF-8 BOM) that Excel sometimes puts at byte 1, reads line 1 via `parseCsvLine`, and enforces exact 9 columns (`questionText,optionA,optionB,optionC,optionD,correctOption,explanation,category,difficulty`). Bad headers abort right away with `400`.
-4. **Row-by-Row Validation That Keeps Good Rows (`Lines 79–162`):**
-   - Skips blank lines cleanly (`Lines 81–83`).
-   - Splits fields via `parseCsvLine` (`null` -> adds `"Malformed CSV quotes"` to `invalidRows`) and ensures `columns.size() == 9`.
-   - Cleans spacing on `questionText` (`normalizeText`), checks no blank fields, enforces `<= 500` chars per option (`optionA`..`optionD`), and validates `correctOption`, `category`, and `difficulty`.
-   - **`parseCategory` (`Lines 213–232`):** Trims, uppercases, replaces spaces/hyphens with `_`, and accepts `"C++"` / `"C_PLUS_PLUS"` → `CPP`, `"OS"` → `OPERATING_SYSTEMS`, and `"OOP"` / `"OBJECT_ORIENTED_PROGRAMMING"` → `OOPS`.
-   - **`seenKeys.add(normalizedKey)` (`Lines 136–140`):** If already in `seenKeys`, records inside `skippedDuplicates`; otherwise adds the new `Question` to `validQuestions`.
-   - **Save good rows together (`Lines 158–160`):** Saves all good rows at once via `questionRepository.saveAll(validQuestions)` and returns `CsvImportResponse`.
-5. **Comma-and-Quote Line Reader (`parseCsvLine`, `Lines 246–283`):** Walks through one line character by character tracking `inQuotes` (`true`/`false`), so `"Atomicity, Consistency"` stays one column and `""ACID""` turns into `"ACID"`. Returns `null` if quotes aren't closed cleanly at the end of the line.
+### 4.5 [QuestionImportService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/question/QuestionImportService.java) (`Lines 1–284`)
 
-> Full end-to-end upload flow (React `FormData` -> Spring `5 MB` limits -> SQL inserts) is in [01-ARCHITECTURE-AND-FLOW.md § 9](01-ARCHITECTURE-AND-FLOW.md#9-startup-database-seeding--admin-csv-upload-pipeline) and [02-DATABASE-ERD.md § 8](02-DATABASE-ERD.md#8-step-by-step-sql-trace-startup-seeding--bulk-csv-import).
+Shared by startup seeding ([DataInitializer.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/DataInitializer.java)) and `POST /api/admin/questions/import`:
 
-### 4.5 [PracticeService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java) (`Lines 1–277`)
-- **`startSession` (`Lines 44–90`):** Filters questions (`findMatchingEntities`), checks enough exist (`400` if too few), shuffles via `Collections.shuffle`, copies into `PracticeQuestion` snapshots, and sets one whole-session `sessionDeadline = now.plusSeconds(durationSeconds)` (default `180s` / `3m`) in `TIMED` mode.
-- **`submitAnswer` (`Lines 93–138`):** Checks owner (`403`), active status (`400`), auto-completes if expired without throwing so SQL commits cleanly, blocks duplicate picks (`409`), records pick & updates `UserCategoryStats`, and returns a spoiler-free `PracticeAnswerFeedbackResponse`.
-- **`nextQuestion` (`Lines 146–183`):** Optional `@RequestBody PracticeAnswerRequest` lets UI submit + advance in 1 click! Checks `finalizeExpiredSessionIfNeeded` first; otherwise requires an answer (`400` if none selected), records the answer & stats, advances `currentQuestionIndex` (keeping `sessionDeadline` continuous) or marks `PracticeStatus.COMPLETED`.
-- **`getSession` (`Lines 186–192`):** `@Transactional` — runs `finalizeExpiredSessionIfNeeded(session, Instant.now())` so opening/refreshing after `sessionDeadline` persists unanswered questions as `timedOut = true`, flips to `COMPLETED`, and unlocks full review!
-- **`PracticeSessionResponse.from(...)` (`Lines 29–68`):** Masks `score = 0`, `accuracyPercentage = 0.0`, and `review = []` while `IN_PROGRESS`; when `COMPLETED`, unlocks real `score`, `0.1%` accuracy, and all `review[]` entries with `correctOption` & `explanation`.
+1. **`importCsvFile` (`Lines 41–52`):** Rejects null or empty uploads (`400 BAD_REQUEST`) and delegates byte stream to `importFromStream`.
+2. **One-Query Duplicate Table (`Lines 54–60`):** Calls `questionRepository.findAllLowercaseQuestionTexts()` once into a `HashSet<String> seenKeys`, catching both DB duplicates and duplicate lines inside the same CSV in memory without N+1 SQL queries.
+3. **BOM Removal & Header Check (`Lines 64–75, 165–180`):** Strips UTF-8 BOM `\uFEFF` (added by Excel exports), parses line 1 via `parseCsvLine`, and validates all `9` headers (`questionText,optionA,optionB,optionC,optionD,correctOption,explanation,category,difficulty`), throwing `400` immediately if invalid.
+4. **Row-by-Row Validation (`Lines 79–163, 182–244`):**
+   - Skips blank lines (`Lines 81–83`), reports unclosed quotes (`"Malformed CSV quotes"`) or column count mismatch without aborting valid rows.
+   - Trims fields, collapses spaces in `questionText`, enforces non-blank required fields and `<= 500` chars per option.
+   - `parseCategory` (`Lines 213–232`) converts spaces/hyphens to `_` and maps aliases `"C++"`/`"C_PLUS_PLUS"` → `CPP`, `"OS"` → `OPERATING_SYSTEMS`, and `"OOP"`/`"OBJECT_ORIENTED_PROGRAMMING"` → `OOPS`.
+   - `seenKeys.add(normalizedKey)` filters duplicates (`skippedDuplicates`); valid rows batch-save cleanly via `questionRepository.saveAll(validQuestions)` (`Lines 158–160`).
+5. **`parseCsvLine` (`Lines 246–283`):** Character-by-character quote state machine (`inQuotes`) keeping commas inside `"..."` intact and unescaping `""` into `"`; returns `null` if quotes stay unclosed at line end.
 
-### 4.6 [BattleService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java) (`Lines 1–1253`)
+> Full end-to-end upload flow: [01-ARCHITECTURE-AND-FLOW.md § 9](01-ARCHITECTURE-AND-FLOW.md#9-startup-database-seeding--admin-csv-upload-pipeline) and [02-DATABASE-ERD.md § 8](02-DATABASE-ERD.md#8-step-by-step-sql-trace-startup-seeding--bulk-csv-import).
 
-Every safety mechanism protecting concurrent players, the whole-battle deadline, and drops:
+### 4.6 [PracticeService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java) (`Lines 1–277`)
+- **`startSession` (`Lines 43–90`):** Fetches matching questions via `questionService.findMatchingEntities`, rejects if fewer exist than `questionCount` (`400`), shuffles via `Collections.shuffle`, snapshots rows into `PracticeQuestion` (no FK to `questions`), sets one whole-session `sessionDeadline = now.plusSeconds(durationSeconds)` (`DEFAULT_DURATION_SECONDS = 180`) in `TIMED` mode, and returns masked `PracticeSessionResponse`.
+- **`submitAnswer` (`Lines 92–138`):** Loads owned session (`403` for other users), throws `400` if already `COMPLETED`, runs `finalizeExpiredSessionIfNeeded` (saving expiration cleanly without rolling back if `sessionDeadline` elapsed!), rejects duplicate answer on the same question (`409`), records answer + updates `UserCategoryStats`, and returns spoiler-free `PracticeAnswerFeedbackResponse`.
+- **`nextQuestion` (`Lines 140–183`):** Provided as two overloads (optional `PracticeAnswerRequest` so React's `PracticePage` submits + advances in **1 click**, while callers using `/answer` + `/next` separately also keep full compatibility!). Idempotent if already `COMPLETED`, finalizes expired timed sessions cleanly, rejects unanswered advances (`400`), increments `currentQuestionIndex` or marks `COMPLETED` (clearing `sessionDeadline = null` via `markSessionCompleted`), and unlocks scores + `review[]`.
+- **`getSession` (`Lines 185–192`):** `@Transactional` (intentionally not `readOnly`!) so opening/refreshing after `sessionDeadline` commits `finalizeExpiredSessionIfNeeded` (`timedOut = true, correct = false` on unreached rows) and returns unlocked review!
+- **`getCategoryStats` (`Lines 194–209`):** `@Transactional(readOnly = true)` — fetches `user_category_stats` rows once into an `EnumMap` and returns all `9` CS subjects (`0` counts where unpracticed).
 
-1. **256 Per-Room Locks (`LOCK_STRIPES = 256`, `Lines 64, 83, 108–110, 1029–1031`):** `lockStripes[Math.floorMod(code.hashCode(), 256)]` makes actions inside the *same* room wait strictly one at a time, while unrelated rooms run freely at the same time instead of sharing one global bottleneck. (`Math.floorMod` prevents negative indices if Java `hashCode()` is negative.)
-2. **`TransactionTemplate` Inside `synchronized (lock)` + `publishEvents` Outside (`Lines 155–207`, `383–459`, `482–583`):**
-   - **Why not put `@Transactional` on the method?** `@Transactional` saves changes to SQL *after* the Java method exits — which would release `synchronized` *before* PostgreSQL/H2 saved the new answers or state! Another thread entering the lock could read stale rows. Running `transactionTemplate.execute(...)` *inside* `synchronized` commits SQL first while the lock is held, and `publishEvents(outboundEvents)` sends WebSocket messages only after commit finishes.
-3. **Flat Scoring & Anti-Spoiler Privacy (`Lines 63, 533–570, 1135–1159`):**
-   - Every correct answer awards flat **`POINTS_PER_CORRECT = 100`** internally (`0` on wrong), while tracking cumulative `totalResponseTimeMs`.
-   - During `IN_PROGRESS`, `BattleSubmissionAck` confirms only `{ accepted, questionNumber, selectedOption }`, `BattleLeaderboardEntry` masks `score = 0` and `correctAnswers = 0`, and `review[]` stays empty (`[]`) until the match ends!
-4. **Self-Paced `Next` + Whole-Battle Timer (`Lines 458, 587–727, 948–964, 1033–1038`):**
-   - `startMatch` saves `matchDeadline = now.plusSeconds(durationSeconds)` and calls `scheduleMatchTimeout(code, deadline)` so a single continuous clock runs for the entire battle (`30s` up to `30m`).
-   - `advanceQuestion` (`POST /api/battle/rooms/{code}/next`) requires the player to have answered their current question (`400` otherwise) and advances **only that participant** (`participant.currentQuestionIndex + 1`) — never moving other players automatically!
-   - When a participant clicks `Next` past the final question, `participant.setFinished(true)` runs; once `hasEveryConnectedPlayerFinished(room)` (`connected == true && finished == true`) becomes true — OR when `completeMatchByTimeout` fires at `matchDeadline` — `finalizeMatch` assigns `finalRank = 1..N` (`score DESC`, `totalResponseTimeMs ASC`, `joinedAt ASC`), sets `status = COMPLETED`, clears live timers, and broadcasts `MATCH_COMPLETED` (even for players who only answered 1 question!).
-5. **Safe Background Timers (`Lines 78–82, 113–116, 673–696, 869–964`):**
-   - `safeCompleteMatchByTimeout`, `safeHandleDisconnectGraceExpired`, and `scheduleMatchTimeout` catch any unexpected runtime exception so a single failure never kills a background timer thread for other rooms.
-   - `@PreDestroy shutdownScheduler()` shuts down timer threads cleanly when Tomcat exits.
-6. **Multiple Tabs, Explicit Leave & `30s` Reconnect Window (`Lines 86, 270–339, 729–945`):**
-   - `userActiveSessions` tracks every open WebSocket tab ID per username. Closing a second tab removes only that tab's ID — only closing a user's **last** open tab marks `connected = false` and starts the `30s` reconnect timer (`disconnectTimers`).
-   - **`leaveRoom` (`Lines 270–339`)** handles clicking Leave: in `WAITING`, deletes the player row (`orphanRemoval = true`) and promotes the next player (`host=true, ready=true`) or cancels an empty lobby; in `IN_PROGRESS`, sets `connected=false`, promotes another connected host (`promoteConnectedHostInProgress`), cancels if `0` connected remain, or completes the match if all remaining connected players already finished.
-   - On reconnect within `30s`, `SessionConnectedEvent` (or REST `joinRoom`) cancels the grace timer, restores `connected = true`, and broadcasts `PLAYER_RECONNECTED`.
-7. **Full State & End-of-Match Review (`buildStateResponse`, `Lines 1040–1110`):** During `IN_PROGRESS`, sends live participant progress + each viewer's own `currentQuestion` (with `alreadyAnswered` & `selectedOption`) + `viewerFinished`. Once `COMPLETED`, unlocks real `score`, `correctAnswers`, rankings, and personalized `review[]` (`BattleQuestionReviewView`) containing every question's right answer and explanation. *(Note: `startMatch` also resets `currentQuestionIndex=0, answeredCount=0, finished=false, ready=true, score=0, correctAnswers=0, totalResponseTimeMs=0, finalRank=null` cleanly on match start.)*
+### 4.7 [BattleService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java) (`Lines 1–1253`)
+
+Every safety mechanism coordinating `2–8` players, continuous deadlines, self-paced `Next`, and reconnect recovery:
+
+1. **`256` Per-Room Locks (`LOCK_STRIPES = 256`, `Lines 64, 83, 108–110, 1029–1031`):** `lockStripes[Math.floorMod(code.hashCode(), 256)]` serializes concurrent operations inside the *same* room while letting independent rooms execute in parallel without contention.
+2. **`TransactionTemplate` Inside `synchronized (lock)` + `publishEvents` Outside (`Lines 155–207, 383–459, 482–583`):** SQL transactions commit **before** leaving `synchronized (lock)`, and `messagingTemplate.convertAndSend(...)` (`publishEvents`, `Lines 1188–1192`) fires afterward so clients never react to uncommitted rows and locks never hold during network I/O.
+3. **Lobby Creation, Join, Ready & Leave (`Lines 155–380, 965–1027`):**
+   - `generateUniqueRoomCode()` (`Lines 1222–1234`): generates `6`-char codes using `SecureRandom` from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (up to `15` collision retries).
+   - `joinRoom`: adds players while `WAITING` (enforcing `maxPlayers`), OR cancels pending `disconnectTimers` and restores `connected = true` + current question/review state on reconnect! Also lets `WAITING` non-participants inspect room metadata via `GET /api/battle/rooms/{code}` (`403` for non-participants once `IN_PROGRESS` / `COMPLETED`).
+   - `leaveRoom` (`Lines 965–1027`): removes `WAITING` row (`orphanRemoval`), promotes next host (`host=true, ready=true`) or cancels empty lobby; during `IN_PROGRESS`, sets `connected = false`, promotes connected host (`promoteConnectedHostInProgress`), cancels if `0` connected remain, or finishes if remaining connected players all finished.
+4. **Match Start & Flat Anti-Spoiler Scoring (`Lines 383–583, 1135–1159`):**
+   - `startMatch` resets participant match counters cleanly (`currentQuestionIndex=0, answeredCount=0, finished=false, ready=true, score=0, correctAnswers=0, totalResponseTimeMs=0, finalRank=null`), snapshots `BattleQuestion` rows, sets `matchDeadline`, and schedules `activeRoomTimers`.
+   - `submitAnswer` checks `7` ordered guards (`QuestionNumber >= 1`, room/user exist, `IN_PROGRESS`, before `matchDeadline`, participant not finished, `questionNumber - 1 == currentQuestionIndex`, first answer only), awards **`POINTS_PER_CORRECT = 100`** (`0` on wrong) internally, keeps live `score`/`correctAnswers` masked as `0`, and uses inner records `SubmissionOutcome` (`Lines 1236–1250`) and `AdvanceOutcome` (`Line 1252`) to carry timer decisions safely outside `synchronized`.
+5. **Self-Paced `Next`, Finalization & `3`-Tier Ranking (`Lines 587–727, 1033–1159`):**
+   - `advanceQuestion` (`POST /next`) checks answered state (`400` if unanswered), increments **only the caller's** `currentQuestionIndex` or marks `finished = true`.
+   - `finalizeMatch` triggers once `hasEveryConnectedPlayerFinished` becomes `true` OR when `completeMatchByTimeout` fires at `matchDeadline`, assigns `finalRank = 1..N` via `sortFinalStandings` (`score DESC -> totalResponseTimeMs ASC -> joinedAt ASC`), cancels live timers, unlocks scores & `review[]`, and broadcasts `MATCH_COMPLETED`.
+   - `buildStateResponse(room, viewerUserId)` (`Lines 1040–1114`) computes personalized `currentQuestion` / `viewerFinished` (during `IN_PROGRESS`) and `answersByQuestionId` `review[]` (`COMPLETED`) cleanly per viewer (`viewerUserId == null` on room-wide broadcasts so rival broadcasts never leak private question views!).
+6. **`4`-Thread Daemon Scheduler & Multi-Tab Presence (`Lines 78–82, 113–116, 729–964`):**
+   - `Executors.newScheduledThreadPool(4, ...)` named `"battle-scheduler"` runs exception-wrapped callbacks (`safeCompleteMatchByTimeout`, `safeHandleDisconnectGraceExpired`) across `activeRoomTimers` and `disconnectTimers` while pending timers sit in the delay queue using `0` threads (`@PreDestroy shutdownScheduler()` cleans up on shutdown).
+   - `userActiveSessions` tracks open STOMP `sessionId`s per username via `SessionConnectedEvent` / `SessionDisconnectEvent` — only closing a player's **last** open tab starts the `30s` reconnect grace timer.

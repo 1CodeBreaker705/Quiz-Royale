@@ -201,6 +201,16 @@ erDiagram
 
 > **Interview Summary:** "We isolate live/past games from the editable question catalog using the Snapshot Pattern. `source_question_id` keeps traceability without a Foreign Key constraint, so admins can freely edit or hard-delete questions anytime without breaking active matches or corrupting past reviews (tested directly in `PracticeIntegrationTest`)."
 
+### 3.1 H2 Dev vs. PostgreSQL Prod Behavior (Extra Info)
+
+| Setting or Feature | Local Dev (`application.properties` / Tests) | Production (`application-prod.properties`) | Why It Matters |
+|---|---|---|---|
+| **Database Engine** | H2 (`jdbc:h2:mem:quiz_royale;DB_CLOSE_DELAY=-1`) | PostgreSQL (`Neon` / `Render` / `Supabase` + `PostgresUrlNormalizer`) | Zero setup locally; persistent cloud storage across container redeploys in prod |
+| **Schema Mode (`ddl-auto`)** | `create-drop` (fresh empty tables on boot, dropped on exit) | `update` (Hibernate creates missing tables/columns without wiping rows) | `update` safely adds **new** tables/columns, but never automatically drops/renames old non-empty columns — breaking schema refactors later should add a migration tool like Flyway |
+| **`open-in-view=false`** | Enabled (`false`) | Enabled (`false`) | Releases HikariCP SQL connections back to the pool right when `@Service` returns instead of keeping connections tied up while clients download JSON over slow networks (crucial on free-tier PostgreSQL connection limits!) |
+| **TLS & Channel Binding** | None (in-memory) | `sslmode=require` (plus `&channel_binding=require` if copied from Neon) | Encrypts SQL traffic over the public internet; `PostgresUrlNormalizer` keeps query parameters intact while stripping forbidden `user:pass@` authority text |
+| **Starter Data Seeding** | `app.seed.questions=true` (`200` starter CSV rows) | `SEED_QUESTIONS=false` (`0` rows until Admin imports CSV) | Production starts clean with your Admin account(s) only |
+
 ---
 
 ## 4. All 9 Entities — Table & Column Guide

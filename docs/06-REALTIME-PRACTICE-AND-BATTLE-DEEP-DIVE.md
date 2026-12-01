@@ -49,16 +49,16 @@ In solo practice, nobody else is waiting on your screen — only you need to see
 
 ### Frontend Countdown, 1-Click Next & Recovery ([PracticePage.tsx](../frontend/src/pages/PracticePage.tsx))
 
-1. **Continuous `250ms` `mm:ss` countdown (`Lines 114–140`):**
+1. **Continuous `250ms` `mm:ss` countdown (`Lines 113–138`):**
    ```ts
    const diffMs = new Date(session.sessionDeadline!).getTime() - Date.now();
    const nextSec = Math.max(0, Math.ceil(diffMs / 1000));
    ```
-   Measuring against real clock time (`Date.now()`) every `250ms` ensures switching tabs never throws off the remaining time. When `diffMs <= 0`, `PracticePage` automatically calls `practiceApi.getSession(session.sessionId)` to display the finalized review even if you stayed stuck on Question 1!
-2. **During an Active Question (`Lines 154–176, 560–645`):**
+   Measuring against real clock time (`Date.now()`) every `250ms` ensures switching tabs never throws off the remaining time. When `diffMs <= 0`, `PracticePage` waits `350ms` and automatically calls `practiceApi.getSession(session.sessionId)` to display the finalized review even if you stayed stuck on Question 1!
+2. **During an Active Question (`Lines 140–175, 558–650`):**
    - Clicking `A/B/C/D` (or pressing `A–D` / `1–4` keys) highlights your choice — you can switch your pick freely with zero spoilers shown.
    - Clicking **`Next Question`** (or **`Finish & View Review`**, or pressing `Enter`) submits your selected option and loads the next question in **1 click**.
-3. **Refreshing the browser mid-quiz (`loadSession`, `Lines 84–101`):**
+3. **Refreshing the browser mid-quiz (`loadSession`, `Lines 85–100`):**
    - Hitting F5 on `/practice/42` calls `GET /api/practice/42`, reloading your active `currentQuestion` AND server `sessionDeadline` (or opening `COMPLETED` review directly if time ran out while away!).
 
 ### Worked Timed Practice Example (1 Player: `alice`)
@@ -211,6 +211,11 @@ Every STOMP `/app/room/{code}/answer` frame passes through these ordered checks 
 - **Host cancels (`cancelRoom`, `Lines 343–379`):** Host only (`403` otherwise); stops room timer (`cancelRoomTimer`), sets `CANCELLED`, clears `matchDeadline`, and broadcasts `ROOM_CANCELLED`.
 - **Everyone leaves (`leaveRoom`, `Lines 270–339`):** If `WAITING` reaches `0` players (or `IN_PROGRESS` reaches `0` connected players), cancels timers and closes as `CANCELLED` — otherwise passes host smoothly to another connected player (or completes early if remaining connected players all finished).
 - **Exception-safe background timers:** `safeCompleteMatchByTimeout`, `safeHandleDisconnectGraceExpired`, and `scheduleMatchTimeout` catch `Exception` inside their lambdas so an unexpected glitch never terminates a background timer thread.
+
+### 9. Broadcast Isolation (`buildStateResponse`, `SubmissionOutcome` & Frontend State Merging)
+- **Why room broadcasts pass `viewerUserId = null` (`BattleService` `Lines 1040–1114`):** Because players move through questions independently via `Next`, Alice could be reading Question #3 while Bob is on Question #1. Shared broadcasts sent to `/topic/room/{code}` pass `viewerUserId = null` so `currentQuestion` stays `null` and `review` stays `[]`. Each player's private question and post-match `review[]` come strictly from direct REST responses (`getRoom`, `joinRoom`, `advanceQuestion`) where `viewerUserId = currentUser.getId()`.
+- **How `BattleRoomPage` protects local question state (`Lines 215–227`):** When a broadcast `BattleRoomEvent` arrives updating `leaderboard`, React spreads `ev.room` while deliberately preserving `prev.currentQuestion`, `prev.viewerFinished`, and `prev.review` so rival progress ticks never erase your active question or locked answer.
+- **Returning timer actions safely (`SubmissionOutcome` & `AdvanceOutcome`, `Lines 1236–1252`):** Tiny private Java `record` containers let `TransactionTemplate` return whether a timer expired or should be cancelled so `BattleService` schedules/cancels background tasks *after* leaving `synchronized (lock)`.
 
 ---
 

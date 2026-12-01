@@ -31,7 +31,7 @@ Quiz Royale is actually **two separate apps** running side by side:
 | Setup | Address You Open in Chrome | How Requests Reach Backend Port `8080` | Does Browser Cross-Domain Security (`CORS`) Apply? |
 |---|---|---|---|
 | **1. On Your Laptop (Dev)** | `http://localhost:5173` | [vite.config.ts](../frontend/vite.config.ts) automatically forwards `/api` to `http://localhost:8080` and `/ws` (`ws: true`) to `ws://localhost:8080` | Browser thinks everything comes from port `5173`, so Chrome stays happy with zero extra config |
-| **2. Local Docker Backend + Postgres** | `http://localhost:5173` (Vite) | `docker-compose.yml` starts PostgreSQL + Backend on `8080`; Vite dev server (`npm run dev`) forwards `/api` and `/ws` to `8080` | Browser talks to Vite on `5173` (or `:5173` origin in `CORS_ALLOWED_ORIGINS`) |
+| **2. Local Backend Docker Container** | `http://localhost:5173` (Vite) | Run [backend/Dockerfile](../backend/Dockerfile) locally with `--env-file backend/.env` on `8080` pointing to Cloud/local PostgreSQL; Vite (`npm run dev`) forwards `/api` and `/ws` to `8080` *(no Docker Compose is needed or used)* | Browser talks to Vite on `5173` (or `:5173` origin in `CORS_ALLOWED_ORIGINS`) |
 | **3. Hosted Online (e.g. Vercel + Render)** | `https://<app>.vercel.app` | [api.ts](../frontend/src/services/api.ts) reads `VITE_API_BASE_URL`, and [useBattleSocket.ts](../frontend/src/services/useBattleSocket.ts) builds `wss://<backend>/ws` | **Yes — Different websites:** Before allowing `POST` or `GET`, Chrome sends an `OPTIONS` check asking the backend if that frontend URL is allowed. Backend `CORS_ALLOWED_ORIGINS` must list `https://<app>.vercel.app` |
 
 ---
@@ -302,12 +302,14 @@ Inside [SecurityConfig.java Line 87 & 121](../backend/src/main/java/com/quizroya
 ```text
 com.quizroyale.quiz_royale/
 ├── QuizRoyaleApplication.java      # App starting point (main method)
-├── config/
+├── config/                         # 6 startup & cross-cutting setup files
+│   ├── DatabaseUrlConfig.java      # Normalizes DataSourceProperties before HikariCP builds the DB pool
+│   ├── PostgresUrlNormalizer.java  # Converts postgres:// or jdbc:postgresql://user:pass@ into clean JDBC URLs
 │   ├── SecurityConfig.java         # Who can access which URL, CORS, BCrypt, JWT check
 │   ├── WebSocketConfig.java        # /ws connection door, broadcast/private queues, JWT check
 │   ├── DataInitializer.java        # Startup seed: default admin + 200 starter CSV questions
 │   └── GlobalExceptionHandler.java # Turns Java errors into clean JSON error responses
-├── controllers/                    # HTTP REST & live STOMP entry doors
+├── controllers/                    # 8 HTTP REST & live STOMP entry doors
 │   ├── user/        AuthController, UserController
 │   ├── question/    QuestionController, AdminQuestionController
 │   ├── practice/    PracticeController
@@ -316,7 +318,7 @@ com.quizroyale.quiz_royale/
 ├── dto/                            # 25 read-only Java record request/response shapes
 ├── entities/                       # 9 SQL table classes (@Entity)
 ├── repositories/                   # 8 Spring Data JPA SQL query interfaces
-└── services/                       # Game rules, CSV parser, scoring, timers, room locks
+└── services/                       # 7 files: 6 Spring @Service classes + PasswordPolicy helper
     ├── user/        UserService, JwtService, PasswordPolicy
     ├── question/    QuestionService, QuestionImportService
     ├── practice/    PracticeService
@@ -344,6 +346,15 @@ com.quizroyale.quiz_royale/
 | | `@ManyToOne(fetch = LAZY)`, `@OneToMany`, `@OrderBy` | Links child rows to a parent via SQL Foreign Keys; saving/deleting the parent updates child rows automatically (`cascade = ALL`), and removing a child from the Java list deletes its SQL row too (`orphanRemoval = true`) | `BattleRoom`, `PracticeSession`, `UserCategoryStats`, `BattleAnswer` |
 | | `@UniqueConstraint` | Blocks duplicate column combinations right inside SQL (`battle_answers(battle_question_id, user_id)`) | `UserCategoryStats`, `BattleParticipant`, `BattleAnswer` |
 | | `@Query`, `@Param`, `@Transactional` | Custom JPQL SQL queries and transaction wrappers (`readOnly = true` skips unnecessary edit tracking on read queries) | `QuestionRepository`, `BattleRoomRepository`, `BattleParticipantRepository`, services |
+
+### 4.7 Spring Boot 4.2, Jackson 3 & Java 25 Upgrades (Extra Info)
+
+If you have read older Spring Boot `2.x` or `3.x` tutorials online, you will notice four important modern differences in Quiz Royale:
+
+1. **Jackson 3 uses `tools.jackson...` instead of `com.fasterxml.jackson...`:** [SecurityConfig.java Line 29](../backend/src/main/java/com/quizroyale/quiz_royale/config/SecurityConfig.java#L29) imports `tools.jackson.databind.ObjectMapper`. Spring Boot `4.2` ships Jackson 3 with updated package names, so importing old `com.fasterxml.jackson` packages fails compilation.
+2. **Modular autoconfiguration packages (`DataSourceProperties`):** In Spring Boot `4.2`, database properties live in `org.springframework.boot.jdbc.autoconfigure.DataSourceProperties` ([DatabaseUrlConfig.java Line 6](../backend/src/main/java/com/quizroyale/quiz_royale/config/DatabaseUrlConfig.java#L6)), rather than the older combined `spring-boot-autoconfigure` package.
+3. **`org.postgresql:postgresql` is `runtimeOnly` in Gradle:** [backend/build.gradle Line 27](../backend/build.gradle#L27) loads the PostgreSQL driver only at runtime so Java business logic stays database-agnostic. That is why [PostgresUrlNormalizerTest.java Line 15](../backend/src/test/java/com/quizroyale/quiz_royale/config/PostgresUrlNormalizerTest.java#L15) loads `Class.forName("org.postgresql.Driver")` dynamically when testing URL acceptance.
+4. **`PasswordPolicy` is a pure utility class (`7` files in `services/`, `6` `@Service` beans):** [PasswordPolicy.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/user/PasswordPolicy.java) uses a `private` constructor and `static` helper methods so DTO validation (`@Pattern` in `RegisterRequest`), `UserService`, and startup `DataInitializer` all share one single password rule source without creating an extra Spring bean.
 
 ---
 
@@ -523,7 +534,7 @@ Client SEND /app/room/K7M2P9/answer
 ## 8. Full Story From Button Click to Database (Startup → Login → Practice → Battle)
 
 1. **Backend Startup (`QuizRoyaleApplication` → `DataInitializer`):**
-   `DatabaseUrlConfig` (`PostgresUrlNormalizer`) normalizes any `postgresql://` / `jdbc:postgresql://user:pass@...` URL first → HikariCP connects (`H2` memory DB locally, `PostgreSQL` in `prod`) → Hibernate builds the 9 SQL tables → Spring creates all 8 repositories, 6 services (`BattleService` allocates `256` per-room locks + `4`-thread `battle-scheduler` daemon timer pool), `SecurityFilterChain`, and `WebSocketConfig` → `DataInitializer.seedInitialData` safely seeds (only if missing, so restarts never duplicate data) the `ADMIN` account and `200` starter questions from [questions-seed.csv](../backend/src/main/resources/data/questions-seed.csv) (`30` DSA, `30` Java, `20` Python, `20` C++, `20` OOPS, `20` DBMS, `20` OS, `20` CN, `20` System Design) when the `questions` table is empty.
+   `DatabaseUrlConfig` (`PostgresUrlNormalizer`) normalizes any `postgresql://` / `jdbc:postgresql://user:pass@...` URL first → HikariCP connects (`H2` memory DB locally, `PostgreSQL` in `prod`) → Hibernate builds the 9 SQL tables → Spring creates all 8 repositories, all 6 `@Service` beans (+ static `PasswordPolicy`, where `BattleService` allocates `256` per-room locks + `4`-thread `battle-scheduler` daemon timer pool), `SecurityFilterChain`, and `WebSocketConfig` → `DataInitializer.seedInitialData` safely seeds (only if missing, so restarts never duplicate data) the `ADMIN` account and `200` starter questions from [questions-seed.csv](../backend/src/main/resources/data/questions-seed.csv) (`30` DSA, `30` Java, `20` Python, `20` C++, `20` OOPS, `20` DBMS, `20` OS, `20` CN, `20` System Design) when the `questions` table is empty.
 2. **Browser Startup (`index.html` → `main.tsx` → `App.tsx`):**
    A small `<script>` in `<head>` sets `<html data-theme="...">` right away before paint so dark mode doesn't flash white → `AuthProvider` checks `localStorage['qr_jwt_token']` via `GET /api/users/me` (`200` restores session, `401` signs out to `/auth`).
 3. **Sign In / Register (`/auth`):** `POST /api/auth/register` or `/login` verifies BCrypt password hash, returns `AuthResponse` (`24h` JWT), and saves it in `localStorage`.
@@ -576,7 +587,7 @@ sequenceDiagram
 |---|---|
 | **[01-ARCHITECTURE-AND-FLOW.md](01-ARCHITECTURE-AND-FLOW.md)** | `build.gradle`, `application*.properties`, `SecurityConfig`, `JwtService`, `WebSocketConfig`, `DataInitializer` seeding, CSV upload pipeline, `GlobalExceptionHandler` |
 | **[02-DATABASE-ERD.md](02-DATABASE-ERD.md)** | Visual 9-table ERD, Snapshot Pattern, all 9 JPA entities, all 8 repositories, SQL execution traces |
-| **[03-API-AND-WEBSOCKET-REFERENCE.md](03-API-AND-WEBSOCKET-REFERENCE.md)** | All 8 controllers, real JSON payloads, all 25 DTO records, Battle State Machine, all 6 services |
+| **[03-API-AND-WEBSOCKET-REFERENCE.md](03-API-AND-WEBSOCKET-REFERENCE.md)** | All 8 controllers, real JSON payloads, all 25 DTO records, Battle State Machine, all 7 service files (`6` `@Service` beans + `PasswordPolicy`) |
 | **[04-FRONTEND-AND-REALTIME-GUIDE.md](04-FRONTEND-AND-REALTIME-GUIDE.md)** | TypeScript from zero, React startup, Tailwind v4 dark/light theme, `AuthContext`, `api.ts`, `useBattleSocket.ts`, all 6 pages |
-| **[05-DEPLOYMENT-GUIDE.md](05-DEPLOYMENT-GUIDE.md)** | Local setup, backend `Dockerfile`, `docker-compose.yml`, `.env.example`, all 16 test suites (80 tests), Vercel + Cloud hosting, troubleshooting |
+| **[05-DEPLOYMENT-GUIDE.md](05-DEPLOYMENT-GUIDE.md)** | Local setup, `backend/Dockerfile`, `.dockerignore`, `.env.example`, all 16 test suites (`80` tests), Vercel + Render/Railway + Neon hosting, troubleshooting |
 | **[06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md](06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md)** | Step-by-step Practice & Battle WebSocket deep dive, per-room locks, timers, 2-player & 4-player live examples |

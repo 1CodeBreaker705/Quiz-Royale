@@ -45,6 +45,8 @@ flowchart LR
 4. **Why ONLY the Backend uses Docker ([backend/Dockerfile](../backend/Dockerfile)):**
    - Serverless functions (like Vercel Functions or AWS Lambda) shut down right after returning an HTTP response. Quiz Royale needs an **always-on Java 25 server** to hold live `/ws` STOMP WebSocket connections, `SimpleBroker`, `256` per-room locks, and `battle-scheduler` daemon timers in memory.
    - Packaging `backend/` as a Docker container guarantees Java 25, Gradle dependencies, and [application-prod.properties](../backend/src/main/resources/application-prod.properties) (`server.port=${PORT:8080}`) run identically on Render, Railway, or any Docker host.
+5. **Why we do NOT use `docker-compose.yml`:**
+   - Local development runs directly in two terminals with zero Docker overhead (Java H2 in-memory DB on `8080` + Vite hot-reload on `5173`), while production hosts use a single managed `backend/Dockerfile` service connected to external Cloud PostgreSQL (Neon/Render/Supabase) and static Vercel frontend hosting. Removing `docker-compose.yml` avoids maintaining two separate wiring paths.
 
 ---
 
@@ -85,13 +87,13 @@ Runs the production Java 25 container locally against whatever `DB_URL`, `JWT_SE
 
 ### 3.1 Production Deployment Files
 - **[backend/Dockerfile](../backend/Dockerfile) (`Lines 1–29`) & [backend/.dockerignore](../backend/.dockerignore) (`Lines 1–10`):**
-  - `.dockerignore` skips `.gradle/`, `build/`, `bin/`, `.idea/`, `.vscode/`, `*.iml`, `out/`, and local `.env` files so Docker only copies clean backend source files.
+  - `.dockerignore` skips `.gradle/`, `build/`, `bin/`, `.idea/`, `.vscode/`, `*.iml`, `out/`, and `.env` / `.env.*` (`!.env.example`) so secrets from your local `.env` are never copied into Docker build images.
   - **Stage 1 (`FROM eclipse-temurin:25-jdk AS builder`, `Lines 4–13`):** Copies `gradlew`, `gradle/`, `build.gradle`, and `settings.gradle` **before** copying `src/`, then runs `chmod +x gradlew && ./gradlew dependencies --no-daemon` (`Line 10`). *(Gradle's `--no-daemon` CLI flag stops Gradle from leaving a separate background build worker process running after a one-time Docker build finishes — unrelated to Java's `setDaemon(true)` timer threads in `BattleService`.)* Copying `build.gradle` before `src/` lets Docker cache downloaded libraries when only Java code changes. Line `13` packages `app.jar` via `./gradlew bootJar -x test --no-daemon`.
-  - **Stage 2 (`FROM eclipse-temurin:25-jre`, `Lines 18–29`):** Uses a slim Java runtime image without compiler tools, creates restricted user `appuser` (`Line 21`), copies `*-SNAPSHOT.jar` to `app.jar`, switches to `USER appuser` (`Line 26`), exposes `8080`, and runs `["java", "-jar", "app.jar"]`. (`application-prod.properties` binds `server.port=${PORT:8080}` automatically when cloud hosts pass a custom `PORT`.)
+  - **Stage 2 (`FROM eclipse-temurin:25-jre`, `Lines 18–29`):** Uses a slim Java runtime image without JDK compiler tools, creates restricted non-root user `appuser` (`Line 21`: `groupadd`/`useradd`), `chown`s `app.jar`, switches to `USER appuser` (`Line 26`) so the container process never runs as root, exposes `8080`, and runs `["java", "-jar", "app.jar"]`. (`application-prod.properties` binds `server.port=${PORT:8080}` automatically when cloud hosts pass `$PORT`.)
 - **[backend/.env.example](../backend/.env.example) (`Lines 1–27`):** Copy-pasteable backend production env vars (`SPRING_PROFILES_ACTIVE`, `DB_URL`, `DB_USER`, `DB_PASSWORD`, `JWT_SECRET`, `ADMIN_USERNAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `SEED_QUESTIONS`, `CORS_ALLOWED_ORIGINS`) with brief comments.
 - **[frontend/vercel.json](../frontend/vercel.json) (`Lines 1–8`):** Tells Vercel to rewrite every URL (`/(.*)`) to `/index.html` so refreshing `/practice/5` or `/battle/K7M2P9` loads React instead of `404`.
 - **[frontend/.env.example](../frontend/.env.example) (`Lines 1–5`):** Copy-pasteable Vercel frontend env vars (`VITE_API_BASE_URL` required in Vercel before building; optional `VITE_WS_URL`).
-- **[.gitignore](../.gitignore) & [.gitattributes](../.gitattributes):** Keep secrets (`backend/.env`), `node_modules/`, `dist/`, `build/`, `.gradle/`, and archives out of GitHub while preserving `LF` line endings on `backend/gradlew` for Linux Docker builds.
+- **[.gitignore](../.gitignore) (`Lines 1–28`) & [.gitattributes](../.gitattributes) (`Lines 1–4`):** `.gitignore` keeps secrets (`.env`, `.env.*`), `node_modules/`, `dist/`, `build/`, `.gradle/`, and archives out of GitHub while keeping `.env.example` tracked. `.gitattributes` enforces Linux `LF` line endings on `backend/gradlew` and `*.sh` (critical so Docker on Linux never hits `\r` syntax errors when running `./gradlew` created on Windows) and `CRLF` on `*.bat`.
 
 ---
 
@@ -259,6 +261,7 @@ Expected output: `{"status":"UP"}`.
    - **Yes:** Authentication uses stateless JWTs (`SessionCreationPolicy.STATELESS`), so logging in from a laptop and a phone simultaneously gives each device its own valid `24h` token.
    - **Practice:** Opening `/practice/:id` on a second device reads the live state from SQL cleanly (duplicate answer picks are blocked by `409`).
    - **Battles (`BattleService.userActiveSessions`):** Tracks a set of active WebSocket session IDs per username, so two tabs/devices receive live room events together and closing one spare device/tab keeps you online as long as the other stays connected. *(Use separate accounts when testing 2-player head-to-head battles.)*
+5. **Credential & Secret Hygiene (Extra Info):** Never commit `backend/.env` or paste real database passwords (`DB_PASSWORD`, `DB_URL`) into GitHub issues or shared crash logs. If a Neon or Render database password ever appears in logs or screenshots, rotate the password immediately in your database provider dashboard and update the Render/Railway env vars.
 
 ### Pre-Launch Checklist
 - [ ] Cloud PostgreSQL created and converted cleanly to `jdbc:postgresql://host:5432/db?sslmode=require`
