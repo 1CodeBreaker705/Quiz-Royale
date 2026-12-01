@@ -1,0 +1,28 @@
+# Gradle / Java / Build outputs
+.gradle/
+**/build/
+**/bin/
+**/out/
+!backend/gradle/wrapper/gradle-wrapper.jar
+
+# Node / Frontend build outputs
+**/node_modules/
+**/dist/
+**/tsconfig.tsbuildinfo
+
+# Environment secrets (keep .env.example files tracked)
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# IDE / OS / Archives
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+docs.zip
