@@ -17,7 +17,7 @@ It includes:
 Quiz Royale/
 ├── backend/                     # Spring Boot 4.2 REST + STOMP WebSocket API
 │   ├── src/main/java/.../
-│   │   ├── config/              # SecurityConfig, WebSocketConfig, DataInitializer, GlobalExceptionHandler
+│   │   ├── config/              # SecurityConfig, WebSocketConfig, DataInitializer, DatabaseUrlConfig, GlobalExceptionHandler
 │   │   ├── controllers/         # REST & STOMP controllers by feature
 │   │   ├── dto/                 # Immutable Java record request/response contracts
 │   │   ├── entities/            # 9 JPA entities (H2 dev / PostgreSQL prod)
@@ -27,7 +27,7 @@ Quiz Royale/
 │   │   ├── application.properties       # Local H2 dev configuration (auto-seeds 200 test questions)
 │   │   ├── application-prod.properties  # PostgreSQL production configuration (SEED_QUESTIONS=false by default)
 │   │   └── data/questions-seed.csv      # 200 starter test questions (local dev seed)
-│   ├── src/test/java/...        # 15 unit, repository & full integration suites
+│   ├── src/test/java/...        # 16 unit, repository & full integration suites
 │   └── Dockerfile               # Multi-stage Java 25 build
 ├── frontend/                    # React 19 + TypeScript + Vite SPA
 │   ├── src/
@@ -71,7 +71,7 @@ Quiz Royale/
    ```
    Open [http://localhost:5173](http://localhost:5173).
 
-3. **Run Backend Tests** (`73` tests across `15` suites):
+3. **Run Backend Tests** (`80` tests across `16` suites):
    ```powershell
    cd "E:\Quiz Royale\backend"
    .\gradlew.bat clean test

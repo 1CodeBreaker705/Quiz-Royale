@@ -84,7 +84,7 @@ flowchart TB
 
 ### How Backend Folders Divide Responsibility
 Each folder in `backend/src/main/java/com/quizroyale/quiz_royale/` has one clear job:
-1. **`config/`**: Startup setup only (URL firewall rules, cross-domain permission `CORS`, live `/ws` WebSockets, starter data seeding, clean error JSON formatting). No quiz rules live here.
+1. **`config/`**: Startup setup only (PostgreSQL JDBC URL normalization, URL firewall rules, cross-domain permission `CORS`, live `/ws` WebSockets, starter data seeding, clean error JSON formatting). No quiz rules live here.
 2. **`controllers/`**: Entry doors for HTTP and WebSockets. Reads JSON into `@Valid` `record` shapes, gets the logged-in user (`@AuthenticationPrincipal User` or STOMP `Principal`), calls `@Service`, and returns JSON. Controllers never talk directly to SQL.
 3. **`services/`**: All real rules live here — saving safely in SQL transactions (`@Transactional` or `TransactionTemplate`), checking permissions, checking server deadlines, awarding scores (`+1` practice / `+100` battle), and locking battle rooms. Converts DB rows into safe `record` shapes before returning.
 4. **`repositories/` & `entities/`**: SQL table definitions and database searches (`User`, `Question`, `PracticeSession`, `PracticeQuestion`, `UserCategoryStats`, `BattleRoom`, `BattleParticipant`, `BattleQuestion`, `BattleAnswer`).
@@ -97,13 +97,13 @@ When you run `.\gradlew.bat bootRun` (or `java -jar app.jar` in Docker), Java ru
 
 1. **Java starts `main()`:** [QuizRoyaleApplication.java](../backend/src/main/java/com/quizroyale/quiz_royale/QuizRoyaleApplication.java) calls `SpringApplication.run(...)`.
 2. **Load Settings:** Spring reads [application.properties](../backend/src/main/resources/application.properties). If `SPRING_PROFILES_ACTIVE=prod` is turned on, [application-prod.properties](../backend/src/main/resources/application-prod.properties) overrides matching settings (switching to PostgreSQL, turning off SQL terminal logs, and requiring real production passwords).
-3. **Prepare Database Tables:** HikariCP opens the database connection pool (`H2` RAM locally; `PostgreSQL` in prod). Hibernate reads all 9 `@Entity` classes and ensures matching SQL tables exist (`create-drop` creates fresh tables every local restart; `update` adds missing columns in prod without erasing data).
+3. **Prepare Database Tables:** [DatabaseUrlConfig.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/DatabaseUrlConfig.java) (using `PostgresUrlNormalizer`) automatically converts `postgres://`, `postgresql://`, or `jdbc:postgresql://user:pass@...` URLs into valid PostgreSQL JDBC syntax if pasted from Neon/Render. HikariCP then opens the database connection pool (`H2` RAM locally; `PostgreSQL` in prod), and Hibernate ensures all 9 `@Entity` SQL tables exist (`create-drop` creates fresh tables every local restart; `update` adds missing columns in prod without erasing data).
 4. **Create App Objects in Order (Bottom-Up):**
    - Spring generates working SQL code for all 8 repository interfaces.
-   - Builds `JwtService`, `QuestionService`, `QuestionImportService`, `UserService`, `PracticeService`, and `BattleService` (which prepares its `256` room lock objects and starts a 4-thread background **daemon** timer pool named `battle-scheduler` — daemon threads automatically exit on server shutdown instead of hanging; see [00 § 3.5](00-BEGINNER-SPRINGBOOT-AND-WEBSOCKETS.md#35-why-java-needs-room-locks-thread-pools--daemon-threads-synchronized-concurrenthashmap-setdaemontrue-volatile)).
+   - Builds `JwtService`, `QuestionService`, `QuestionImportService`, `UserService`, `PracticeService`, and `BattleService` (which prepares its `256` room lock objects and starts a `4`-thread background **daemon** timer pool named `battle-scheduler` — scheduled `ScheduledFuture` timers wait in RAM holding `0` threads until a deadline fires, and daemon threads exit cleanly on shutdown; see [00 § 3.5](00-BEGINNER-SPRINGBOOT-AND-WEBSOCKETS.md#35-why-java-needs-room-locks-thread-pools--daemon-threads-synchronized-concurrenthashmap-setdaemontrue-volatile)).
    - Builds `PasswordEncoder` (`BCrypt`), `CorsConfigurationSource`, `SecurityFilterChain`, `WebSocketConfig`, `GlobalExceptionHandler`, and all 8 controllers.
 5. **Seed Starter Admin & Local Test Questions:** [DataInitializer.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/DataInitializer.java) creates the configured `ADMIN` user(s) (if missing) and imports all `200` starter CS questions from [questions-seed.csv](../backend/src/main/resources/data/questions-seed.csv) **only when `app.seed.questions=true`** (enabled locally, `false` in production by default) and the `questions` table has `0` rows.
-6. **Ready for Traffic:** Built-in Tomcat starts listening on port `8080` (`${PORT:8080}` in prod). Opening `GET /api/auth/health` replies `200 {"status":"UP"}`.
+6. **Ready for Traffic:** Built-in Tomcat starts listening on port `8080` (`${PORT:8080}` in prod) with a reusable pool of HTTP worker threads (`10–200` by default) plus an NIO `Poller` watching open WebSocket `/ws` connections without holding idle threads. Opening `GET /api/auth/health` replies `200 {"status":"UP"}`.
 
 ---
 
@@ -127,7 +127,7 @@ When you run `.\gradlew.bat bootRun` (or `java -jar app.jar` in Docker), Java ru
 | `27, 35` | `runtimeOnly 'org.postgresql:postgresql'` & `'com.h2database:h2'` | Bundles both DB drivers so local runs use H2 in memory and prod runs use PostgreSQL without editing Java code |
 | `28–33` | `testImplementation 'spring-boot-starter-*-test'` + `junit-platform-launcher` | Installs JUnit 5, Mockito, `MockMvc`, `@DataJpaTest`, and `WebSocketStompClient` for running tests |
 | `38–40` | `io.jsonwebtoken:jjwt-api/impl/jackson:0.12.6` | Gives `JwtService` the `jjwt` functions to build and check JWT login tokens |
-| `43–45` | `tasks.named('test') { useJUnitPlatform() }` | Enables JUnit 5 so `.\gradlew.bat clean test` runs all `73` tests across `15` suites |
+| `43–45` | `tasks.named('test') { useJUnitPlatform() }` | Enables JUnit 5 so `.\gradlew.bat clean test` runs all `80` tests across `16` suites |
 
 ---
 
@@ -155,7 +155,7 @@ Turned on whenever `SPRING_PROFILES_ACTIVE=prod` (or `-Dspring.profiles.active=p
 
 | Lines | Setting | What It Changes Safely for Live Hosting |
 |---|---|---|
-| `9–12` | `DB_URL`, `DB_USER`, `DB_PASSWORD`, `org.postgresql.Driver` | Switches to real **PostgreSQL** (`Neon`, `Supabase`, or your hosting dashboard fills these env vars) |
+| `9–12` | `DB_URL`, `DB_USER`, `DB_PASSWORD`, `org.postgresql.Driver` | Switches to real **PostgreSQL** (`Neon`, `Supabase`, or your hosting dashboard fills these env vars; `DatabaseUrlConfig` auto-normalizes `postgres://`, `postgresql://`, or `jdbc:postgresql://user:pass@...` URLs cleanly) |
 | `16–19` | `ddl-auto=${JPA_DDL_AUTO:update}`, `show-sql=false`, `open-in-view=false`, `PostgreSQLDialect` | Keeps saved user accounts, stats, and questions safe across restarts (`update` never drops tables!), and hides noisy terminal SQL |
 | `22–24` | `server.port=${PORT:8080}`, `max-file-size=5MB`, `max-request-size=5MB` | Uses cloud provider's `PORT` and keeps the `5 MB` CSV limit |
 | `27` | `jwt.secret=${JWT_SECRET}` | **Has NO default value on purpose!** Refuses to start if you forget `JWT_SECRET` so a public site never accidentally boots with a weak public key |

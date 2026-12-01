@@ -1,6 +1,6 @@
 # 05 — Local Setup, Deployment Architecture, Tests & Step-by-Step Cloud Deployment
 
-Everything you need to run Quiz Royale on your own laptop, understand **why** our production deployment uses **Vercel (Frontend) + Docker (`backend/Dockerfile`) + Cloud PostgreSQL**, verify all **73 automated backend tests**, and deploy live step by step — written clearly without assuming prior Docker or DevOps experience.
+Everything you need to run Quiz Royale on your own laptop, understand **why** our production deployment uses **Vercel (Frontend) + Docker (`backend/Dockerfile`) + Cloud PostgreSQL**, verify all **80 automated backend tests**, and deploy live step by step — written clearly without assuming prior Docker or DevOps experience.
 
 ---
 
@@ -8,7 +8,7 @@ Everything you need to run Quiz Royale on your own laptop, understand **why** ou
 1. [Final Production Architecture (Why Vercel + Backend Docker + Cloud PostgreSQL?)](#1-final-production-architecture-why-vercel--backend-docker--cloud-postgresql)
 2. [How to Run Everything on Your Laptop (Dev & Optional Local Docker)](#2-how-to-run-everything-on-your-laptop-dev--optional-local-docker)
 3. [Deployment & Container Files Explained Line-by-Line](#3-deployment--container-files-explained-line-by-line)
-4. [All 15 Automated Test Suites (`73` Tests Total)](#4-all-15-automated-test-suites-73-tests-total)
+4. [All 16 Automated Test Suites (`80` Tests Total)](#4-all-16-automated-test-suites-80-tests-total)
 5. [Step-by-Step Guide: How to Deploy Now (`Cloud PostgreSQL + Backend Docker + Vercel`)](#5-step-by-step-guide-how-to-deploy-now-cloud-postgresql--backend-docker--vercel)
 6. [Complete Environment Variable Guide & Pre-Launch Checklist](#6-complete-environment-variable-guide--pre-launch-checklist)
 7. [Alternative Self-Hosted Option: Single Linux VPS (`Docker + Caddy`)](#7-alternative-self-hosted-option-single-linux-vps-docker--caddy)
@@ -95,7 +95,7 @@ Runs the production Java 25 container locally against whatever `DB_URL`, `JWT_SE
 
 ---
 
-## 4. All 15 Automated Test Suites (`73` Tests Total)
+## 4. All 16 Automated Test Suites (`80` Tests Total)
 
 Always run all backend tests and frontend TypeScript + Vite build before pushing to deploy:
 ```powershell
@@ -106,7 +106,7 @@ cd "E:\Quiz Royale\frontend"
 npm.cmd run build
 ```
 
-### Every Test File Explained (`73` `@Test` Methods)
+### Every Test File Explained (`80` `@Test` Methods)
 
 | Test Suite | How It Runs | Tests | What It Checks |
 |---|---|---|---|
@@ -120,6 +120,7 @@ npm.cmd run build
 | `QuestionRepositoryTest` | `@DataJpaTest` | `4` | Auto timestamps, edit duplicate check, 4 category/difficulty queries, hard delete |
 | `QuestionImportServiceTest` | `@DataJpaTest` | `4` | Imports real `questions-seed.csv` checking **exact 200 questions** (`DSA=30, JAVA=30, PYTHON=20, CPP=20, OOPS=20, DBMS=20, OPERATING_SYSTEMS=20, COMPUTER_NETWORKS=20, SYSTEM_DESIGN=20`) + running import a second time skips all duplicates (`0` imported, `200` dupes), malformed quotes/BOM/same-file duplicates + `C++`/`OS`/`OOP` aliases, bad header `400`, `parseCsvLine` quotes & commas |
 | `DataInitializerTest` | Mockito Unit Test | `4` | Verifies local seeding (`seedQuestions=true`), skipping CSV auto-seed in production (`seedQuestions=false`), creating `ADMIN` from env vars, skipping duplicate emails, and rejecting weak `ADMIN_PASSWORD` when enforced in `prod` |
+| `PostgresUrlNormalizerTest` | Unit + Spring Binding Test | `7` | Verifies `PostgresUrlNormalizer` and `DatabaseUrlConfig` convert `postgres://`, `postgresql://`, and `jdbc:postgresql://user:pass@...` URLs into clean `org.postgresql.Driver`-accepted JDBC URLs (preserving `+`, decoding `%XX`, untouched H2 URLs, and respecting explicit `DB_USER` / `DB_PASSWORD` overrides) |
 | `JwtServiceTest` | Plain Java | `4` | Token creation plus tampered, malformed, and expired token rejection |
 | `UserServiceTest` | Mockito Unit Test | `13` | Username trim + email lowercase, strong password + username-substring guards (`400`), BCrypt hash, conflict checks, login by username or email, wrong password `401`, `expectedRole` `403` guards (`PLAYER` vs `ADMIN`), user lookup |
 | `QuestionServiceTest` | Mockito Unit Test | `8` | Spacing cleanup, duplicate checks, 4 filter query routes, missing `404`, single-query subject summaries |
@@ -127,10 +128,10 @@ npm.cmd run build
 | `BattleServiceTest` | Mockito Unit Test | `10` | Room creation (`25Q` / `180s`), full room `409`, host-only / `>=2` / ready checks, host handoff on leave, cancel broadcast, invalid payload ack rejection, flat `+100` scoring + masked live ack/leaderboard, `advanceQuestion` unanswered `400` & completion |
 
 #### How These Test Types Work (Fast vs. Full End-to-End)
-- **Plain Java & Mockito Tests (`JwtServiceTest`, `DataInitializerTest`, `*ServiceTest` — `46` tests):** Replace SQL repositories with fake Mockito objects inside `@ExtendWith(MockitoExtension.class)`. Runs in milliseconds without starting Tomcat or SQL.
+- **Plain Java, Config & Mockito Tests (`JwtServiceTest`, `DataInitializerTest`, `PostgresUrlNormalizerTest`, `*ServiceTest` — `53` tests):** Replace SQL repositories with fake Mockito objects or isolated Spring property binding contexts. Runs in milliseconds without starting Tomcat or a live DB server.
 - **Database Tests (`QuestionRepositoryTest`, `QuestionImportServiceTest` — `8` tests):** `@DataJpaTest` starts **only** Hibernate + in-memory H2 SQL (`create-drop`) to verify real SQL queries and CSV saving.
 - **Full HTTP Integration Tests (`13` tests):** `@SpringBootTest` + `@AutoConfigureMockMvc` boots the whole app and sends simulated HTTP requests through Spring Security + SQL via `MockMvc`.
-- **Live WebSocket Integration Tests (`5` tests + `1` boot smoke test):** `@SpringBootTest(webEnvironment = RANDOM_PORT)` starts embedded Tomcat on a random port and opens real `WebSocketStompClient` connections (`BattleIntegrationTest Lines 59–61` shortens `battle.disconnect-grace-seconds=1` so reconnect/cancellation timing tests finish quickly). All integration suites clean up rows in `@AfterEach`.
+- **Live WebSocket Integration Tests (`6` tests incl. boot smoke test):** `@SpringBootTest(webEnvironment = RANDOM_PORT)` starts embedded Tomcat on a random port and opens real `WebSocketStompClient` connections (`BattleIntegrationTest Lines 59–61` shortens `battle.disconnect-grace-seconds=1` so reconnect/cancellation timing tests finish quickly). All integration suites clean up rows in `@AfterEach`.
 
 ---
 
@@ -139,17 +140,17 @@ npm.cmd run build
 Follow this exact order because **Backend needs PostgreSQL's URL first**, **Vercel needs Backend's public URL at build time**, and **Backend needs Vercel's exact URL for CORS at the end**.
 
 ### Step 0 — Push Latest Code to GitHub
-Confirm `.\gradlew.bat clean test` (`73` tests) and `npm.cmd run build` pass locally, then commit and push your repository to GitHub (Vercel and Render/Railway deploy straight from your GitHub repo).
+Confirm `.\gradlew.bat clean test` (`80` tests) and `npm.cmd run build` pass locally, then commit and push your repository to GitHub (Vercel and Render/Railway deploy straight from your GitHub repo).
 
 ### Step 1 — Create Your Cloud PostgreSQL Database (**Neon**, **Supabase**, or **Render PostgreSQL**)
 1. Sign in to [Neon](https://neon.tech) (free tier stays available) or Render/Railway PostgreSQL and create a new PostgreSQL database (e.g., `quiz_royale`).
 2. Copy the connection details (**host**, **database name**, **username**, **password**).
-3. **Important JDBC conversion:** Cloud dashboards show a connection string starting with `postgresql://`:
+3. **Recommended Clean JDBC Split (Plus Automatic Normalization Fallback):** Cloud dashboards often show a connection string starting with `postgresql://`:
    ```text
-   postgresql://neondb_owner:mYpAsSwOrD@ep-cool-sky-12345.us-east-2.aws.neon.tech/neondb?sslmode=require
+   postgresql://neondb_owner:mYpAsSwOrD@ep-cool-sky-12345.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require
    ```
-   Spring Boot / Java JDBC **cannot** use `postgresql://user:pass@host/db` directly — split it into 3 environment variables like this:
-   - **`DB_URL`:** `jdbc:postgresql://ep-cool-sky-12345.us-east-2.aws.neon.tech:5432/neondb?sslmode=require` *(notice `jdbc:` at the front, `:5432` port, and NO `user:pass@` inside the URL!)*
+   Standard `org.postgresql.Driver` rejects both `postgresql://...` and `jdbc:postgresql://user:pass@host/db` (`claims to not accept jdbcUrl`). While Quiz Royale's [DatabaseUrlConfig.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/DatabaseUrlConfig.java) automatically normalizes pasted `postgres://`, `postgresql://`, or `jdbc:postgresql://user:pass@...` URLs at boot (and extracts credentials if `DB_USER`/`DB_PASSWORD` weren't set), splitting them cleanly into 3 separate env vars remains best practice:
+   - **`DB_URL`:** `jdbc:postgresql://ep-cool-sky-12345.us-east-2.aws.neon.tech:5432/neondb?sslmode=require` *(clean host + `:5432` + `/db?sslmode=require`, with no `user:pass@` embedded in the URL)*
    - **`DB_USER`:** `neondb_owner`
    - **`DB_PASSWORD`:** `mYpAsSwOrD`
 
@@ -229,7 +230,7 @@ Expected output: `{"status":"UP"}`.
 | Name | Default / Required | What It Controls |
 |---|---|---|
 | `SPRING_PROFILES_ACTIVE` | Set to `prod` | Turns on `application-prod.properties` (PostgreSQL, strict secret checks, hides SQL logs) |
-| `DB_URL` | Default `jdbc:postgresql://localhost:5432/quiz_royale` | Cloud PostgreSQL JDBC link (`jdbc:postgresql://host:5432/db?sslmode=require`) |
+| `DB_URL` | Default `jdbc:postgresql://localhost:5432/quiz_royale` | Cloud PostgreSQL JDBC link (`jdbc:postgresql://host:5432/db?sslmode=require`; `DatabaseUrlConfig` also auto-normalizes pasted `postgresql://` or `jdbc:postgresql://user:pass@...` URLs cleanly) |
 | `DB_USER` / `DB_PASSWORD` | Defaults `quizuser` / `quizpass` | Cloud PostgreSQL username & password; always set real values online |
 | `JPA_DDL_AUTO` | Default `update` | Creates tables automatically on first boot without wiping saved rows on restarts |
 | `PORT` | Default `8080` | Web server port (Render/Railway set `$PORT` automatically) |
@@ -251,7 +252,7 @@ Expected output: `{"status":"UP"}`.
 > **Remember:** Vite compiles `VITE_*` variables directly into `frontend/dist/*.js` during `npm run build`. Changing `VITE_API_BASE_URL` on Vercel always requires clicking **Redeploy** so Vite rebuilds the JS bundle!
 
 ### Key Server Rules & Common Account Questions
-1. **Always-On Server Required (`backend`):** Long-lived STOMP WebSockets, `SimpleBroker`, and `battle-scheduler` room countdowns run inside one Java JVM process (`1` backend container/instance). Running multiple load-balanced backend copies later would require adding Redis/RabbitMQ STOMP relay + shared room coordination.
+1. **Always-On Single Backend Container (`1` Multithreaded JVM Instance):** Right now Quiz Royale deploys `1` backend container, which uses Java multithreading inside that single JVM process — Tomcat's reusable HTTP worker pool (`10–200` threads) serves parallel REST calls, Tomcat's NIO `Poller` handles open idle `/ws` WebSockets with `0` pinned threads per socket, and `BattleService` runs a `4`-thread `"battle-scheduler"` delay-queue pool for any number of active rooms (`SimpleBroker`, `256` per-room locks, `activeRoomTimers`, and `userActiveSessions`). Scaling out horizontally to **`2+` separate load-balanced backend containers** later would require moving STOMP broadcasting to Redis/RabbitMQ (`enableStompBrokerRelay`) plus shared distributed locks/timers.
 2. **`https://` Requires `wss://`:** Chrome automatically blocks an `https://` Vercel site from opening insecure `http://` or `ws://` connections. Always use `https://` for `VITE_API_BASE_URL`.
 3. **Adding Additional Admin Accounts via Env Vars:** Because `DataInitializer` checks `!existsByUsername && !existsByEmail`, changing **both** `ADMIN_USERNAME` AND `ADMIN_EMAIL` (plus `ADMIN_PASSWORD`) in Render/Railway and restarting creates a new `ADMIN` row in PostgreSQL without touching your earlier Admins.
 4. **Can the same account be logged in on multiple devices at once?**
@@ -265,7 +266,7 @@ Expected output: `{"status":"UP"}`.
 - [ ] Strong Base64 `JWT_SECRET` (`>= 32` bytes) and strong `ADMIN_PASSWORD` set
 - [ ] `VITE_API_BASE_URL=https://<backend-domain>` (no trailing `/`) set on Vercel before building
 - [ ] `CORS_ALLOWED_ORIGINS=https://<your-app>.vercel.app` (no trailing `/`) updated on backend
-- [ ] `.\gradlew.bat clean test` (`73` tests) and `npm.cmd run build` pass
+- [ ] `.\gradlew.bat clean test` (`80` tests) and `npm.cmd run build` pass
 
 ---
 
@@ -281,7 +282,7 @@ If you ever decide to self-host the backend + PostgreSQL on a single Linux VPS (
 
 | Error or Symptom | Why It Happens & How to Fix It |
 |---|---|
-| `No suitable driver found` or SQL connection crash on boot | `DB_URL` started with `postgresql://user:pass@...` instead of `jdbc:postgresql://host:5432/db?sslmode=require` (keep username & password in `DB_USER` / `DB_PASSWORD`) |
+| `Driver org.postgresql.Driver claims to not accept jdbcUrl` or `No suitable driver found` | `DB_URL` still has `postgresql://...` or embedded `user:pass@` (`jdbc:postgresql://user:pass@host/...`). Quiz Royale's `DatabaseUrlConfig` automatically normalizes these URLs on startup; if hitting this on an older build, remove `user:pass@` from `DB_URL`, start with `jdbc:postgresql://`, and put credentials in `DB_USER` / `DB_PASSWORD` |
 | `Could not resolve placeholder 'JWT_SECRET'` (or `'ADMIN_PASSWORD'`) | `prod` profile is active without setting required secret env vars (deliberately has no defaults). Set both env vars and restart |
 | `IllegalArgumentException: Illegal base64 character` (or weak key error) | `JWT_SECRET` isn't valid Base64 or is under `32` bytes — generate a real one with PowerShell `RandomNumberGenerator` or `openssl rand -base64 32` |
 | Frontend on Vercel still calls `localhost` or `/api` (`404` on Vercel) | `VITE_API_BASE_URL` was missing or edited after deploy — set `https://<backend-domain>` in Vercel Env Vars and trigger a **Redeploy** |
