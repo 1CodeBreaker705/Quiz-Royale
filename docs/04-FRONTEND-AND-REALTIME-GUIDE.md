@@ -440,11 +440,11 @@ What `apiFetch<T>()` handles automatically on every HTTP call:
 
 ## Part 5 — Every React Page Explained Top-to-Bottom
 
-### 1. User Login, Admin Login & User Registration — [AuthPage.tsx](../frontend/src/pages/AuthPage.tsx#L1-L284)
-- Shows Quiz Royale overview (`Practice and battle across DSA, Java, Python, C++, OOPS, DBMS, Operating Systems, Computer Networks, and System Design`, self-paced battles with flat `+100` pts/correct, server-enforced deadlines).
-- Displays **2 primary tabs (`Lines 147-180`):** **User Login** (`expectedRole: 'PLAYER'`) and **Admin Login** (`expectedRole: 'ADMIN'`). Spring Boot enforces `expectedRole` in `UserService.login()`, returning `403 Forbidden` if a `PLAYER` uses the Admin tab or an `ADMIN` uses the User tab.
-- **No Admin registration & no hardcoded shortcut:** **Admin Login** shows login fields only (`ADMIN` accounts come strictly from backend `ADMIN_*` env vars), while only the **User Login** tab provides the `"Register"` toggle (`Lines 264-279`) for creating `PLAYER` accounts.
-- Shows top-level errors AND per-field errors (`fieldErrors.username`, `fieldErrors.email`, `fieldErrors.password`).
+### 1. User Login, Admin Login & User Registration — [AuthPage.tsx](../frontend/src/pages/AuthPage.tsx#L1-L354)
+- Shows Quiz Royale overview (`Practice and battle across DSA, Java, Python, C++, OOPS, DBMS, Operating Systems, Computer Networks, and System Design`, continuous battle timers `30s–30m`, right/wrong & explanations unlocked at session end).
+- Displays **2 primary tabs (`Lines 178-210`):** **User Login** (`expectedRole: 'PLAYER'`) and **Admin Login** (`expectedRole: 'ADMIN'`). Spring Boot enforces `expectedRole` in `UserService.login()`, returning `403 Forbidden` if a `PLAYER` uses the Admin tab or an `ADMIN` uses the User tab.
+- **No Admin registration & no hardcoded shortcut:** **Admin Login** shows login fields only (`ADMIN` accounts come strictly from backend `ADMIN_*` env vars), while only the **User Login** tab provides the `"Register"` toggle (`Lines 333-348`) for creating `PLAYER` accounts.
+- **Live password strength rules & visibility toggle (`Lines 9-25, 268-319`):** During registration, displays a live checklist (`8–128` chars, upper + lower, digit, special char, no spaces, and cannot contain your username), plus an `Eye`/`EyeOff` show-password toggle and per-field backend error rendering (`fieldErrors.username`, `fieldErrors.email`, `fieldErrors.password`).
 
 ### 2. Arena Hub — [DashboardPage.tsx](../frontend/src/pages/DashboardPage.tsx#L1-L363)
 - Loads `questionApi.getCategories()` and `battleApi.listRooms()` together using `Promise.all`.

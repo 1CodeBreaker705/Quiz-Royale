@@ -48,14 +48,13 @@ Quiz Royale/
 │   ├── 04-FRONTEND-AND-REALTIME-GUIDE.md
 │   ├── 05-DEPLOYMENT-GUIDE.md
 │   └── 06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md
-└── docker-compose.yml           # Local PostgreSQL 16 + Backend container stack
 ```
 
 ---
 
 ## Quick Start
 
-### Option 1: Local Development (H2 In-Memory DB + Vite Hot Reload)
+### Local Development (H2 In-Memory DB + Vite Hot Reload)
 
 1. **Start Backend** (port `8080`, uses H2 in-memory DB automatically):
    ```powershell
@@ -72,7 +71,7 @@ Quiz Royale/
    ```
    Open [http://localhost:5173](http://localhost:5173).
 
-3. **Run Backend Tests** (`71` tests across `15` suites):
+3. **Run Backend Tests** (`73` tests across `15` suites):
    ```powershell
    cd "E:\Quiz Royale\backend"
    .\gradlew.bat clean test
@@ -86,25 +85,11 @@ Quiz Royale/
 
 ---
 
-### Option 2: Optional Local Backend + PostgreSQL Docker Compose
-
-Make sure Docker Desktop is running, then from the project root:
-
-```powershell
-cd "E:\Quiz Royale"
-docker compose up --build
-```
-
-Services started locally:
-- **PostgreSQL 16**: `localhost:5432` (persisted volume `quiz_royale_data`)
-- **Backend API**: `http://localhost:8080` (`SPRING_PROFILES_ACTIVE=prod`)
-- **Frontend UI (Vite)**: run `npm run dev` inside `frontend/` (`http://localhost:5173`, proxies `/api` & `/ws` to `http://localhost:8080`)
-
 ### Production Strategy: Vercel (Frontend) + Backend Docker + Cloud PostgreSQL
 
 Online deployment uses **no Docker or Nginx on the frontend**:
 1. **Cloud PostgreSQL** (Neon, Supabase, Render, or Railway Postgres) stores permanent users, questions, and stats outside app containers.
-2. **Backend Container** ([backend/Dockerfile](backend/Dockerfile)) runs Java 25 + Spring Boot on Render or Railway (`SPRING_PROFILES_ACTIVE=prod`). `ADMIN_USERNAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` env vars bootstrap your Admin account(s), while `SEED_QUESTIONS` defaults to `false` so you upload your own question CSVs via Admin Bank.
+2. **Backend Container** ([backend/Dockerfile](backend/Dockerfile)) runs Java 25 + Spring Boot on Render or Railway (`SPRING_PROFILES_ACTIVE=prod`). `ADMIN_USERNAME`, `ADMIN_EMAIL`, and a strong `ADMIN_PASSWORD` bootstrap your Admin account(s) (weak passwords are rejected in `prod`), while `SEED_QUESTIONS` defaults to `false` so you upload your own question CSVs via Admin Bank.
 3. **Frontend Static Host** (`frontend/` on **Vercel**) serves compiled React files using [vercel.json](frontend/vercel.json) and calls the backend's public `https://` + `wss://` URL directly via `VITE_API_BASE_URL`.
 
 See [docs/05-DEPLOYMENT-GUIDE.md](docs/05-DEPLOYMENT-GUIDE.md) for full step-by-step cloud setup instructions.

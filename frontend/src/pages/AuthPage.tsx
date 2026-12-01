@@ -1,10 +1,28 @@
-import { BookOpen, Clock, Moon, Sun, Swords } from 'lucide-react';
+import { BookOpen, CheckCircle2, Circle, Clock, Eye, EyeOff, Moon, Sun, Swords } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ui } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { ApiError } from '../services/api';
+
+function getPasswordChecks(password: string, username: string) {
+  const trimmedUser = username.trim().toLowerCase();
+  const checks = [
+    { label: '8–128 characters', passed: password.length >= 8 && password.length <= 128 },
+    { label: 'Uppercase & lowercase (A-Z, a-z)', passed: /[A-Z]/.test(password) && /[a-z]/.test(password) },
+    { label: 'At least one number (0-9)', passed: /\d/.test(password) },
+    { label: 'At least one special character (!@#$...)', passed: /[^A-Za-z0-9\s]/.test(password) },
+    { label: 'No spaces', passed: password.length > 0 && !/\s/.test(password) },
+  ];
+  const avoidsUsername =
+    trimmedUser.length < 3 || !password.toLowerCase().includes(trimmedUser);
+  return {
+    checks,
+    avoidsUsername,
+    allValid: checks.every((c) => c.passed) && avoidsUsername,
+  };
+}
 
 export function AuthPage() {
   const { login, register } = useAuth();
@@ -17,16 +35,28 @@ export function AuthPage() {
   const [email, setEmail] = useState('');
   const [usernameOrEmail, setUsernameOrEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   const isRegister = portal === 'user' && userAction === 'register';
+  const passwordStatus = getPasswordChecks(password, username);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     setFieldErrors({});
+
+    if (isRegister && !passwordStatus.allValid) {
+      const msg = !passwordStatus.avoidsUsername
+        ? 'Password cannot contain your username'
+        : 'Password must be 8-128 characters with uppercase, lowercase, a number, a special character, and no spaces';
+      setError('Validation failed');
+      setFieldErrors({ password: msg });
+      return;
+    }
+
     setSubmitting(true);
 
     try {
@@ -81,8 +111,7 @@ export function AuthPage() {
               <div>
                 <div className="text-sm font-bold">Real-Time Multiplayer Rooms</div>
                 <div className="text-[13px] text-[#5d5368] dark:text-[#afa4be]">
-                  Join by 6-character code, earn speed-weighted points (<span className="font-mono">100 + 50</span> bonus),
-                  and survive disconnects with a 30s grace window.
+                  Join by 6-character code, move at your own pace with Next, play with 30s–30m battle timers, and survive drops with a 30s grace window.
                 </div>
               </div>
             </div>
@@ -92,7 +121,7 @@ export function AuthPage() {
               <div>
                 <div className="text-sm font-bold">Timed & Untimed Practice</div>
                 <div className="text-[13px] text-[#5d5368] dark:text-[#afa4be]">
-                  Track per-subject accuracy across all nine domains with beginner-friendly explanations after every answer.
+                  Track per-subject accuracy across all nine domains with right/wrong answers and explanations revealed at session end.
                 </div>
               </div>
             </div>
@@ -102,7 +131,7 @@ export function AuthPage() {
               <div>
                 <div className="text-sm font-bold">Server-Verified Scoring</div>
                 <div className="text-[13px] text-[#5d5368] dark:text-[#afa4be]">
-                  Correct options are never leaked to the browser before submission or reveal.
+                  Correct options, explanations, and scores stay hidden on the server until completion.
                 </div>
               </div>
             </div>
@@ -236,17 +265,58 @@ export function AuthPage() {
 
             <label className="flex flex-col gap-1.5">
               <span className={ui.label}>Password</span>
-              <input
-                type="password"
-                className={ui.input}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={isRegister ? 'At least 6 characters' : 'Enter password'}
-                minLength={isRegister ? 6 : 1}
-                required
-              />
+              <div className="relative flex items-center">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  className={`${ui.input} w-full pr-10`}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={isRegister ? 'Strong password (8+ chars, A-z, 0-9, !@#)' : 'Enter password'}
+                  minLength={isRegister ? 8 : 1}
+                  maxLength={isRegister ? 128 : undefined}
+                  required
+                />
+                <button
+                  type="button"
+                  className="absolute right-2.5 cursor-pointer border-0 bg-transparent p-1 text-[#877a94] hover:text-[#18131d] dark:text-[#7c708e] dark:hover:text-[#f5f2f8]"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  title={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
               {fieldErrors.password && (
                 <span className="text-xs text-[#b91c1c] dark:text-red-400">{fieldErrors.password}</span>
+              )}
+              {isRegister && (
+                <ul className="mt-1 mb-0 grid list-none gap-1 rounded-[8px] border border-[#e5dced] bg-[#faf7fb] p-2.5 text-[11.5px] dark:border-[#2e253e] dark:bg-[#0f0c14]">
+                  {passwordStatus.checks.map((check) => (
+                    <li
+                      key={check.label}
+                      className={`flex items-center gap-1.5 ${
+                        check.passed
+                          ? 'text-[#047857] dark:text-emerald-400'
+                          : 'text-[#5d5368] dark:text-[#afa4be]'
+                      }`}
+                    >
+                      {check.passed ? <CheckCircle2 size={12} /> : <Circle size={12} />}
+                      <span>{check.label}</span>
+                    </li>
+                  ))}
+                  {username.trim().length >= 3 && (
+                    <li
+                      className={`flex items-center gap-1.5 ${
+                        passwordStatus.avoidsUsername
+                          ? 'text-[#047857] dark:text-emerald-400'
+                          : 'text-[#b91c1c] dark:text-red-400'
+                      }`}
+                    >
+                      {passwordStatus.avoidsUsername ? <CheckCircle2 size={12} /> : <Circle size={12} />}
+                      <span>Cannot contain your username</span>
+                    </li>
+                  )}
+                </ul>
               )}
             </label>
 

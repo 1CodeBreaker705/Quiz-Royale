@@ -127,13 +127,13 @@ When you run `.\gradlew.bat bootRun` (or `java -jar app.jar` in Docker), Java ru
 | `27, 35` | `runtimeOnly 'org.postgresql:postgresql'` & `'com.h2database:h2'` | Bundles both DB drivers so local runs use H2 in memory and prod runs use PostgreSQL without editing Java code |
 | `28–33` | `testImplementation 'spring-boot-starter-*-test'` + `junit-platform-launcher` | Installs JUnit 5, Mockito, `MockMvc`, `@DataJpaTest`, and `WebSocketStompClient` for running tests |
 | `38–40` | `io.jsonwebtoken:jjwt-api/impl/jackson:0.12.6` | Gives `JwtService` the `jjwt` functions to build and check JWT login tokens |
-| `43–45` | `tasks.named('test') { useJUnitPlatform() }` | Enables JUnit 5 so `.\gradlew.bat clean test` runs all `71` tests across `15` suites |
+| `43–45` | `tasks.named('test') { useJUnitPlatform() }` | Enables JUnit 5 so `.\gradlew.bat clean test` runs all `73` tests across `15` suites |
 
 ---
 
 ## 4. Dev vs. Production Settings (`application.properties` & `application-prod.properties`)
 
-### 4.1 Local Settings: [application.properties](../backend/src/main/resources/application.properties) (`Lines 1–69`)
+### 4.1 Local Settings: [application.properties](../backend/src/main/resources/application.properties) (`Lines 1–70`)
 
 | Lines | Setting & Exact Value | Plain Reason |
 |---|---|---|
@@ -146,24 +146,24 @@ When you run `.\gradlew.bat bootRun` (or `java -jar app.jar` in Docker), Java ru
 | `33–35` | `server.port=8080`, `spring.servlet.multipart.max-file-size=5MB`, `max-request-size=5MB` | Opens Tomcat on `8080` and caps CSV uploads at `5 MB` |
 | `41–42` | `logging.level.com.quizroyale=DEBUG`, `org.hibernate.orm.jdbc.bind=TRACE` | Shows helpful debug messages and SQL `?` parameter values while developing locally |
 | `49–51` | `jwt.secret=...` (Base64 secret), `jwt.expiration-ms=86400000` | Server signing password (`48` bytes = `384` bits `>= 256` bits minimum) and `24h` token lifespan (`24 * 60 * 60 * 1000`) |
-| `57–60` | `app.admin.username=admin`, `email=admin@quizroyale.com`, `password=admin123`, `app.seed.questions=true` | Local-only default admin credentials and `true` flag so H2 auto-loads `200` starter test questions |
-| `64` | `app.cors.allowed-origins=http://localhost:5173,http://localhost:3000` | Website addresses allowed to call both REST APIs and `/ws` WebSockets |
-| `69` | `battle.disconnect-grace-seconds=30` | Waits `30s` if a player drops Wi-Fi before removing them |
+| `57–61` | `app.admin.username=admin`, `email=admin@quizroyale.com`, `password=admin123`, `enforce-strong-password=false`, `app.seed.questions=true` | Local-only default admin credentials (strength check relaxed locally) and `true` flag so H2 auto-loads `200` starter test questions |
+| `65` | `app.cors.allowed-origins=http://localhost:5173,http://localhost:3000` | Website addresses allowed to call both REST APIs and `/ws` WebSockets |
+| `70` | `battle.disconnect-grace-seconds=30` | Waits `30s` if a player drops Wi-Fi before removing them |
 
-### 4.2 Production Settings: [application-prod.properties](../backend/src/main/resources/application-prod.properties) (`Lines 1–42`)
+### 4.2 Production Settings: [application-prod.properties](../backend/src/main/resources/application-prod.properties) (`Lines 1–43`)
 Turned on whenever `SPRING_PROFILES_ACTIVE=prod` (or `-Dspring.profiles.active=prod`):
 
 | Lines | Setting | What It Changes Safely for Live Hosting |
 |---|---|---|
-| `9–12` | `DB_URL`, `DB_USER`, `DB_PASSWORD`, `org.postgresql.Driver` | Switches to real **PostgreSQL** (`docker-compose.yml` or your hosting dashboard fills these env vars) |
+| `9–12` | `DB_URL`, `DB_USER`, `DB_PASSWORD`, `org.postgresql.Driver` | Switches to real **PostgreSQL** (`Neon`, `Supabase`, or your hosting dashboard fills these env vars) |
 | `16–19` | `ddl-auto=${JPA_DDL_AUTO:update}`, `show-sql=false`, `open-in-view=false`, `PostgreSQLDialect` | Keeps saved user accounts, stats, and questions safe across restarts (`update` never drops tables!), and hides noisy terminal SQL |
 | `22–24` | `server.port=${PORT:8080}`, `max-file-size=5MB`, `max-request-size=5MB` | Uses cloud provider's `PORT` and keeps the `5 MB` CSV limit |
 | `27` | `jwt.secret=${JWT_SECRET}` | **Has NO default value on purpose!** Refuses to start if you forget `JWT_SECRET` so a public site never accidentally boots with a weak public key |
 | `28` | `jwt.expiration-ms=${JWT_EXPIRATION_MS:86400000}` | Configurable JWT lifespan (`24h` default) |
-| `31–33` | `ADMIN_USERNAME` (`admin`), `ADMIN_EMAIL`, `app.admin.password=${ADMIN_PASSWORD}` | **`ADMIN_PASSWORD` has NO default value!** Forces you to set a strong admin password before launching online |
-| `36` | `app.seed.questions=${SEED_QUESTIONS:false}` | **Disabled in production by default (`false`)** so Cloud PostgreSQL starts empty and you upload your own questions using Admin Bank's CSV Template |
-| `39` | `app.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:...}` | Must match your live frontend HTTPS URL (`https://<app>.vercel.app`) |
-| `42` | `BATTLE_DISCONNECT_GRACE_SECONDS:30` | Offline reconnect grace window (seconds) |
+| `31–34` | `ADMIN_USERNAME` (`admin`), `ADMIN_EMAIL`, `app.admin.password=${ADMIN_PASSWORD}`, `app.admin.enforce-strong-password=true` | **`ADMIN_PASSWORD` has NO default value!** Also enforces strong password complexity (`PasswordPolicy`) so weak admin passwords refuse to boot online |
+| `37` | `app.seed.questions=${SEED_QUESTIONS:false}` | **Disabled in production by default (`false`)** so Cloud PostgreSQL starts empty and you upload your own questions using Admin Bank's CSV Template |
+| `40` | `app.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:...}` | Must match your live frontend HTTPS URL (`https://<app>.vercel.app`) |
+| `43` | `BATTLE_DISCONNECT_GRACE_SECONDS:30` | Offline reconnect grace window (seconds) |
 
 ---
 
@@ -295,7 +295,7 @@ sequenceDiagram
 
 ### Flow A: Registration & Login
 1. User submits `/auth` form -> sends `POST /api/auth/register` or `/login` (`SecurityConfig` allows `/api/auth/**` publicly).
-2. `@Valid` checks `RegisterRequest` / `LoginRequest` (email format, username 3–50 chars, password `>= 6` chars). Any mistake returns `400` with exact field errors via `GlobalExceptionHandler`.
+2. `@Valid` checks `RegisterRequest` / `LoginRequest` (email format, username 3–50 chars, strong password `8–128` chars with uppercase, lowercase, digit, special character, and no spaces via `PasswordPolicy`). `UserService.register` also blocks passwords containing the user's own username. Any mistake returns `400` with exact field errors via `GlobalExceptionHandler`.
 3. `UserService` trims `username` (keeping uppercase/lowercase as typed) and lowercases `email`, checks if email or username already exists (`409 Conflict`), scrambles password with `BCryptPasswordEncoder` (register) or compares via `passwordEncoder.matches(...)` (login -> `401` on mismatch), generates a 24h JWT, and returns `AuthResponse`.
 4. React's `AuthContext` saves `token` in `localStorage['qr_jwt_token']`. On browser refresh, `AuthContext` calls `GET /api/users/me` — if `401` returns, `services/api.ts` logs the user out cleanly.
 
@@ -324,13 +324,13 @@ sequenceDiagram
 
 Both **automatic startup seeding** and **admin bulk CSV uploads** run through the exact same reader, checker, and duplicate filter inside [QuestionImportService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/question/QuestionImportService.java). Sharing one pipeline ensures seeded questions and admin CSV uploads follow identical rules.
 
-### 9.1 Startup Database Seeding ([DataInitializer.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/DataInitializer.java) `Lines 1–51`)
+### 9.1 Startup Database Seeding ([DataInitializer.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/DataInitializer.java) `Lines 1–59`)
 
 `DataInitializer` registers a `@Bean CommandLineRunner` that Spring Boot executes automatically right after Tomcat, database pools, repositories, services, and security filters finish starting:
 
-1. **How `ADMIN` Accounts Are Created via Environment Variables (`Lines 31–39`):**
-   - **Why public `/api/auth/register` never creates an Admin:** `RegisterRequest` intentionally contains only `(username, email, password)` with no `role` field, and `UserService.register` (`Line 49`) unconditionally assigns `User.Role.PLAYER`. Nobody can inspect browser requests and promote themselves to `ADMIN` on sign-up.
-   - **Where Admins come from (`DataInitializer`):** Right after Tomcat and JPA repositories start, `DataInitializer` reads `@Value("${app.admin.username}")`, `app.admin.email`, and `app.admin.password` (`admin` / `admin@quizroyale.com` / `admin123` locally; `ADMIN_PASSWORD` is mandatory with **no fallback default** in `application-prod.properties`).
+1. **How `ADMIN` Accounts Are Created via Environment Variables (`Lines 33–48`):**
+   - **Why public `/api/auth/register` never creates an Admin:** `RegisterRequest` intentionally contains only `(username, email, password)` with no `role` field, and `UserService.register` unconditionally assigns `User.Role.PLAYER`. Nobody can inspect browser requests and promote themselves to `ADMIN` on sign-up.
+   - **Where Admins come from (`DataInitializer`):** Right after Tomcat and JPA repositories start, `DataInitializer` reads `@Value("${app.admin.username}")`, `app.admin.email`, `app.admin.password`, and `app.admin.enforce-strong-password` (`admin123` / `false` locally; in `prod`, `ADMIN_PASSWORD` has **no fallback default** and `PasswordPolicy.isStrong(adminPassword)` refuses to boot if a weak admin password is configured).
    - **Only creates if missing — AND lets you add more Admins anytime (`Line 31`):** It runs `if (!userRepository.existsByUsername(adminUsername) && !userRepository.existsByEmail(adminEmail))`. Checking both with `&&` ensures restarts never crash on duplicate `username` or `email` constraints and never overwrite existing Admin credentials. **Need a second Admin account later in production?** Change **both** `ADMIN_USERNAME` AND `ADMIN_EMAIL` (plus `ADMIN_PASSWORD`) in Render/Railway and redeploy — a brand-new `ADMIN` row is inserted in PostgreSQL while keeping previous Admins intact! *(Make sure `ADMIN_EMAIL` is unique too, otherwise `!existsByEmail` skips creation safely.)*
    - **Saving & using `ADMIN`:** If missing, it scrambles the password with `BCryptPasswordEncoder` (including a random per-user `salt`) and saves a `User` row with `User.Role.ADMIN`. When you sign in via the normal login form (`POST /api/auth/login`), `JwtService` embeds `"role": "ADMIN"` in your token so the React `Navbar` shows **Admin Bank** and Spring Security unlocks `/api/admin/**` endpoints (regular `PLAYER` tokens get `403 Forbidden`).
 2. **Local-Only CSV Starter Seed (`Lines 28, 41–48`):**

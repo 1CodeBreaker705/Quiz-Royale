@@ -15,6 +15,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import java.io.InputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -46,7 +47,7 @@ class DataInitializerTest {
 
         CommandLineRunner runner = dataInitializer.seedInitialData(
                 userRepository, questionRepository, questionImportService, passwordEncoder,
-                "admin", "admin@quizroyale.com", "admin123", true
+                "admin", "admin@quizroyale.com", "admin123", true, false
         );
         runner.run();
 
@@ -68,7 +69,7 @@ class DataInitializerTest {
 
         CommandLineRunner runner = dataInitializer.seedInitialData(
                 userRepository, questionRepository, questionImportService, passwordEncoder,
-                "lead_admin", "lead@quizroyale.com", "StrongPass!99", false
+                "lead_admin", "lead@quizroyale.com", "StrongPass!99", false, true
         );
         runner.run();
 
@@ -84,11 +85,25 @@ class DataInitializerTest {
 
         CommandLineRunner runner = dataInitializer.seedInitialData(
                 userRepository, questionRepository, questionImportService, passwordEncoder,
-                "admin2", "admin@quizroyale.com", "SecondPass!99", false
+                "admin2", "admin@quizroyale.com", "SecondPass!99", false, true
         );
         runner.run();
 
         verify(userRepository, never()).save(any(User.class));
         verify(questionImportService, never()).importFromStream(any(InputStream.class));
+    }
+
+    @Test
+    void seedInitialData_rejectsWeakAdminPasswordWhenEnforcedInProduction() {
+        CommandLineRunner runner = dataInitializer.seedInitialData(
+                userRepository, questionRepository, questionImportService, passwordEncoder,
+                "admin", "admin@quizroyale.com", "admin123", false, true
+        );
+
+        assertThatThrownBy(runner::run)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Weak ADMIN_PASSWORD rejected in production");
+
+        verify(userRepository, never()).save(any(User.class));
     }
 }

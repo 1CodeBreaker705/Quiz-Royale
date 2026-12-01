@@ -32,6 +32,8 @@ public class UserService {
         String normalizedUsername = request.username().trim();
         String normalizedEmail = request.email().trim().toLowerCase();
 
+        PasswordPolicy.validateForRegistration(request.password(), normalizedUsername);
+
         if (userRepository.existsByEmail(normalizedEmail)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Email already in use");
         }

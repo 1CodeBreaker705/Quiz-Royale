@@ -1,7 +1,9 @@
 package com.quizroyale.quiz_royale.dto.user;
 
+import com.quizroyale.quiz_royale.services.user.PasswordPolicy;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 public record RegisterRequest(
@@ -14,6 +16,6 @@ public record RegisterRequest(
         String email,
 
         @NotBlank(message = "Password is required")
-        @Size(min = 6, message = "Password must be at least 6 characters")
+        @Pattern(regexp = PasswordPolicy.STRONG_PASSWORD_REGEX, message = PasswordPolicy.REQUIREMENT_MESSAGE)
         String password
 ) {}

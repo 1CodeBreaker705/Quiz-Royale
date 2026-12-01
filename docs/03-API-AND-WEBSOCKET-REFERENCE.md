@@ -39,7 +39,7 @@ Whenever anything fails in a REST endpoint, [GlobalExceptionHandler.java](../bac
 | Method | Path | What You Send | What Comes Back |
 |---|---|---|---|
 | `GET` | `/api/auth/health` | Nothing | `200` `{"status":"UP"}` (used by Navbar API indicator & cloud health checks) |
-| `POST` | `/api/auth/register` | `@Valid RegisterRequest` | `201 AuthResponse` (`409` if email or username is already taken) |
+| `POST` | `/api/auth/register` | `@Valid RegisterRequest` | `201 AuthResponse` (`400` on weak/invalid password, `409` if email or username is already taken) |
 | `POST` | `/api/auth/login` | `@Valid LoginRequest` | `200 AuthResponse` (`401` if username/email or password is wrong; `403` if optional `expectedRole` mismatches user's DB role) |
 
 ```json
@@ -345,7 +345,7 @@ stateDiagram-v2
 All **25 top-level DTO records** inside `dto/` are read-only Java `record` containers (values cannot change after creation):
 
 ### Auth & User (`dto/user/` — 4 records)
-1. **`RegisterRequest`**: `@NotBlank @Size(min=3, max=50) String username`, `@NotBlank @Email String email`, `@NotBlank @Size(min=6) String password`.
+1. **`RegisterRequest`**: `@NotBlank @Size(min=3, max=50) String username`, `@NotBlank @Email String email`, `@NotBlank @Pattern(PasswordPolicy.STRONG_PASSWORD_REGEX) String password` (`8–128` chars, upper + lower + number + special char, no spaces).
 2. **`LoginRequest`**: `@NotBlank String usernameOrEmail`, `@NotBlank String password`, `User.Role expectedRole` (optional — `2`-arg constructor defaults to `null`; frontend tabs pass `PLAYER` or `ADMIN`).
 3. **`UserResponse`**: `(Long id, String username, String email, String role, LocalDateTime createdAt)`.
 4. **`AuthResponse`**: `(String token, String tokenType, UserResponse user)` (2-arg constructor sets `tokenType = "Bearer"`).
@@ -383,8 +383,8 @@ All **25 top-level DTO records** inside `dto/` are read-only Java `record` conta
 
 ## 4. All 6 Services — Locking, Timers, CSV Reading & Scoring Explained
 
-### 4.1 [UserService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/user/UserService.java) (`Lines 1–96`)
-- **`register` (`Lines 30–56`):** Trims extra spaces on `username` (keeping case as entered), lowercases `email`, returns `409 Conflict` if email or username exists, scrambles password via `BCrypt`, saves `Role.PLAYER`, and returns a 24h JWT inside `AuthResponse`. Note that `RegisterRequest` takes no `role` field and public registration never grants `ADMIN` — `ADMIN` users are created at startup from env vars by `DataInitializer` (see [Architecture § 9.1](01-ARCHITECTURE-AND-FLOW.md#91-startup-database-seeding-datainitializerjava-lines-151)).
+### 4.1 [UserService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/user/UserService.java) (`Lines 1–98`) & [PasswordPolicy.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/user/PasswordPolicy.java)
+- **`register` (`Lines 30–58`):** Trims extra spaces on `username` (keeping case as entered), lowercases `email`, enforces `PasswordPolicy.validateForRegistration` (complexity + blocking passwords containing the user's own username), returns `409 Conflict` if email or username exists, scrambles password via `BCrypt`, saves `Role.PLAYER`, and returns a 24h JWT inside `AuthResponse`. Note that `RegisterRequest` takes no `role` field and public registration never grants `ADMIN` — `ADMIN` users are created at startup from env vars by `DataInitializer` (see [Architecture § 9.1](01-ARCHITECTURE-AND-FLOW.md#91-startup-database-seeding-datainitializerjava-lines-159)).
 - **`login` (`Lines 58–80`):** Calls `findByUsernameOrEmail(identifier, identifier.toLowerCase())` (so users can log in with exact username OR email in any case), verifies password via `passwordEncoder.matches` (`401` on mismatch), and checks optional `expectedRole` (`403 Forbidden` if a `PLAYER` uses the **Admin Login** tab or an `ADMIN` uses the **User Login** tab).
 - **`getAllUsers` / `getUserById` (`Lines 82–95`):** Admin-only reads converted to `UserResponse`.
 

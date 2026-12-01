@@ -47,7 +47,7 @@ Java uses **Gradle** in the exact same way JavaScript projects use **npm**:
 | `"name"` in `package.json` | [settings.gradle](../backend/settings.gradle) | Sets the project name: `rootProject.name = 'quiz-royale'` |
 | `npm run dev` | `.\gradlew.bat bootRun` | Starts your local server (React on `5173` vs Java on `8080`) |
 | `npm run build` (`tsc -b && vite build`) | `./gradlew bootJar -x test` | Packs code for production (`dist/` folder vs a single runnable `*-SNAPSHOT.jar` file) |
-| `npm test` | `.\gradlew.bat clean test` | Runs all `71` automated backend tests across `15` test files |
+| `npm test` | `.\gradlew.bat clean test` | Runs all `73` automated backend tests across `15` test files |
 
 ### What Every Line in [backend/build.gradle](../backend/build.gradle) (`Lines 1–45`) Installs
 - **Lines `1–5` (`plugins`):** Adds Spring Boot commands (`bootRun`, `bootJar`) and automatically keeps library versions matching so packages don't conflict.
@@ -316,7 +316,7 @@ com.quizroyale.quiz_royale/
 ├── entities/                       # 9 SQL table classes (@Entity)
 ├── repositories/                   # 8 Spring Data JPA SQL query interfaces
 └── services/                       # Game rules, CSV parser, scoring, timers, room locks
-    ├── user/        UserService, JwtService
+    ├── user/        UserService, JwtService, PasswordPolicy
     ├── question/    QuestionService, QuestionImportService
     ├── practice/    PracticeService
     └── battle/      BattleService
@@ -417,7 +417,7 @@ What happens step by step when React calls `POST /api/practice/start`:
 
 ### 6.2 How `JwtService` Creates & Verifies Login Tokens ([JwtService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/user/JwtService.java))
 - **Password Scrambling + Random `salt`:** Passwords are scrambled using `BCryptPasswordEncoder` (`SecurityConfig Line 118`) so plain passwords are never stored. BCrypt automatically mixes a fresh random text string called a **salt** into each password before scrambling it (`$2a$10$...`), so even if two users pick the exact same password, their stored database strings look completely different.
-- **How `ADMIN` vs `PLAYER` Roles Work:** Public sign-up (`UserService.register`, `Line 49`) accepts only `username`, `email`, and `password` and **always saves `User.Role.PLAYER`**. There is intentionally no public sign-up option to request `ADMIN`. Instead, `DataInitializer` automatically creates the configured `User.Role.ADMIN` account(s) at startup from `ADMIN_USERNAME` / `ADMIN_EMAIL` / `ADMIN_PASSWORD` (explained in full in [01-ARCHITECTURE-AND-FLOW § 9.1](01-ARCHITECTURE-AND-FLOW.md#91-startup-database-seeding-datainitializerjava-lines-151)).
+- **How `ADMIN` vs `PLAYER` Roles Work:** Public sign-up (`UserService.register`) accepts only `username`, `email`, and `password` (requiring a strong password via `PasswordPolicy`) and **always saves `User.Role.PLAYER`**. There is intentionally no public sign-up option to request `ADMIN`. Instead, `DataInitializer` automatically creates the configured `User.Role.ADMIN` account(s) at startup from `ADMIN_USERNAME` / `ADMIN_EMAIL` / `ADMIN_PASSWORD` (rejecting weak admin passwords in `prod`; explained in full in [01-ARCHITECTURE-AND-FLOW § 9.1](01-ARCHITECTURE-AND-FLOW.md#91-startup-database-seeding-datainitializerjava-lines-159)).
 - **`generateToken(User)` (`Lines 39–51`):** Creates a 3-part signed string (`header.payload.signature`) storing `sub` (`username`), `userId`, `role` (`PLAYER` or `ADMIN`), issued time (`iat`), and expiration time (`exp`, `now + 86400000 ms` = `24 hours`).
 - **What `Base64` Means & Cached Signing Key (`Lines 25–37`):** Environment variables and `.properties` files only safely store normal printable characters, whereas a cryptographic key is raw binary bytes. **Base64** is simply a reversible encoding format that writes binary bytes as standard text (`A–Z`, `a–z`, `0–9`, `+`, `/`, `=`). Decoding `jwt.secret` from Base64 on every HTTP request wastes CPU, so `getSigningKey()` decodes it once, caches the `SecretKey` in a `volatile` field (`cachedSigningKey`), and only recalculates it if `secretKey` changes.
 - **What `HMAC` Validation Means (`Lines 61–79`):** **HMAC** (Hash-based Message Authentication Code) combines the token's `header.payload` text with the server's secret `SecretKey` in a one-way cryptographic formula to produce the 3rd part (`signature`). Anyone (including the browser) can Base64-decode the middle `payload` to see `"role": "PLAYER"`, **but** if someone tries editing it to `"ADMIN"`, `extractUsernameIfValid(token)` recomputes the HMAC using the server's `SecretKey`, sees that the signature doesn't match, and rejects the request (`401`).

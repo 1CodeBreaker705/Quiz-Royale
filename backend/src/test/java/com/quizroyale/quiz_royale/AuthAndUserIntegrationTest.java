@@ -66,18 +66,37 @@ class AuthAndUserIntegrationTest {
     }
 
     @Test
-    void register_rejectsInvalidInputWithBadRequest() throws Exception {
+    void register_rejectsInvalidInputAndWeakPasswordsWithBadRequest() throws Exception {
         RegisterRequest invalidRequest = new RegisterRequest("ab", "not-an-email", "123");
 
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(invalidRequest)))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.username").isNotEmpty())
+                .andExpect(jsonPath("$.errors.email").isNotEmpty())
+                .andExpect(jsonPath("$.errors.password").isNotEmpty());
+
+        for (String weakPass : new String[]{"12345678", "password123", "OnlyLower1", "Has Space@1"}) {
+            RegisterRequest weakReq = new RegisterRequest("player1", "player1@example.com", weakPass);
+            mockMvc.perform(post("/api/auth/register")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(weakReq)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errors.password").isNotEmpty());
+        }
+
+        RegisterRequest containsUserReq = new RegisterRequest("ranjan", "ranjan@example.com", "Ranjan@2026");
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(containsUserReq)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Password cannot contain your username"));
     }
 
     @Test
     void registerLoginAndAccessProtectedEndpoints_succeedsEndToEnd() throws Exception {
-        RegisterRequest registerRequest = new RegisterRequest("ranjan", "ranjan@example.com", "password123");
+        RegisterRequest registerRequest = new RegisterRequest("ranjan", "ranjan@example.com", "StrongPass@2026");
 
         MvcResult registerResult = mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -107,7 +126,7 @@ class AuthAndUserIntegrationTest {
                         .content(objectMapper.writeValueAsString(wrongLogin)))
                 .andExpect(status().isUnauthorized());
 
-        LoginRequest loginRequest = new LoginRequest("ranjan@example.com", "password123");
+        LoginRequest loginRequest = new LoginRequest("ranjan@example.com", "StrongPass@2026");
 
         MvcResult loginResult = mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -142,7 +161,7 @@ class AuthAndUserIntegrationTest {
         // Admin user can list and fetch user records, and role-scoped login tabs enforce matching roles
         userRepository.save(new User("admin_test", "admin_test@quizroyale.com", passwordEncoder.encode("adminpass123"), User.Role.ADMIN));
 
-        LoginRequest playerOnAdminTab = new LoginRequest("ranjan@example.com", "password123", User.Role.ADMIN);
+        LoginRequest playerOnAdminTab = new LoginRequest("ranjan@example.com", "StrongPass@2026", User.Role.ADMIN);
         mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(playerOnAdminTab)))

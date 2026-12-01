@@ -51,11 +51,11 @@ class UserServiceTest {
 
     @Test
     void register_hashesPasswordSavesPlayerAndReturnsToken() {
-        RegisterRequest request = new RegisterRequest("ranjan", "ranjan@example.com", "secret123");
+        RegisterRequest request = new RegisterRequest("ranjan", "ranjan@example.com", "Secret@123");
 
         when(userRepository.existsByEmail("ranjan@example.com")).thenReturn(false);
         when(userRepository.existsByUsername("ranjan")).thenReturn(false);
-        when(passwordEncoder.encode("secret123")).thenReturn("encoded-pass");
+        when(passwordEncoder.encode("Secret@123")).thenReturn("encoded-pass");
         when(userRepository.save(any(User.class))).thenReturn(existingUser);
         when(jwtService.generateToken(existingUser)).thenReturn("mock-jwt-token");
 
@@ -66,17 +66,17 @@ class UserServiceTest {
         assertThat(response.user().username()).isEqualTo("ranjan");
         assertThat(response.user().email()).isEqualTo("ranjan@example.com");
         assertThat(response.user().role()).isEqualTo("PLAYER");
-        verify(passwordEncoder).encode("secret123");
+        verify(passwordEncoder).encode("Secret@123");
         verify(userRepository).save(any(User.class));
     }
 
     @Test
     void register_trimsUsernameAndLowercasesEmail() {
-        RegisterRequest request = new RegisterRequest("  ranjan  ", "  RANJAN@Example.com  ", "secret123");
+        RegisterRequest request = new RegisterRequest("  ranjan  ", "  RANJAN@Example.com  ", "Secret@123");
 
         when(userRepository.existsByEmail("ranjan@example.com")).thenReturn(false);
         when(userRepository.existsByUsername("ranjan")).thenReturn(false);
-        when(passwordEncoder.encode("secret123")).thenReturn("encoded-pass");
+        when(passwordEncoder.encode("Secret@123")).thenReturn("encoded-pass");
         when(userRepository.save(any(User.class))).thenReturn(existingUser);
         when(jwtService.generateToken(existingUser)).thenReturn("mock-jwt-token");
 
@@ -89,7 +89,7 @@ class UserServiceTest {
 
     @Test
     void register_throwsWhenEmailAlreadyExists() {
-        RegisterRequest request = new RegisterRequest("ranjan", "ranjan@example.com", "secret123");
+        RegisterRequest request = new RegisterRequest("ranjan", "ranjan@example.com", "Secret@123");
         when(userRepository.existsByEmail("ranjan@example.com")).thenReturn(true);
 
         assertThatThrownBy(() -> userService.register(request))
@@ -105,7 +105,7 @@ class UserServiceTest {
 
     @Test
     void register_throwsWhenUsernameAlreadyTaken() {
-        RegisterRequest request = new RegisterRequest("ranjan", "ranjan@example.com", "secret123");
+        RegisterRequest request = new RegisterRequest("ranjan", "ranjan@example.com", "Secret@123");
         when(userRepository.existsByEmail("ranjan@example.com")).thenReturn(false);
         when(userRepository.existsByUsername("ranjan")).thenReturn(true);
 
@@ -115,6 +115,26 @@ class UserServiceTest {
                     ResponseStatusException rse = (ResponseStatusException) ex;
                     assertThat(rse.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
                     assertThat(rse.getReason()).isEqualTo("Username already taken");
+                });
+
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    void register_rejectsWeakPasswordAndPasswordContainingUsername() {
+        RegisterRequest weak = new RegisterRequest("ranjan", "ranjan@example.com", "password123");
+        assertThatThrownBy(() -> userService.register(weak))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST));
+
+        RegisterRequest containsUser = new RegisterRequest("ranjan", "ranjan@example.com", "Ranjan@2026");
+        assertThatThrownBy(() -> userService.register(containsUser))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> {
+                    ResponseStatusException rse = (ResponseStatusException) ex;
+                    assertThat(rse.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(rse.getReason()).contains("username");
                 });
 
         verify(userRepository, never()).save(any());
