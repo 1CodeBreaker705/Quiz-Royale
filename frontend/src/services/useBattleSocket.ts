@@ -9,7 +9,7 @@ interface UseBattleSocketOptions {
   token: string | null;
   enabled: boolean;
   onEvent: (event: BattleRoomEvent) => void;
-  onAck: (ack: BattleSubmissionAck) => void;
+  onAck?: (ack: BattleSubmissionAck) => void;
   onWsError: (message: string) => void;
 }
 
@@ -74,7 +74,7 @@ export function useBattleSocket({
         });
 
         client.subscribe('/user/queue/battle', (frame: IMessage) => {
-          onAckRef.current(JSON.parse(frame.body) as BattleSubmissionAck);
+          onAckRef.current?.(JSON.parse(frame.body) as BattleSubmissionAck);
         });
 
         client.subscribe('/user/queue/errors', (frame: IMessage) => {

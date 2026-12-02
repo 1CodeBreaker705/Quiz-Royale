@@ -1,4 +1,4 @@
-# 03 — All 8 Controllers, All 25 Request/Response Shapes & All 7 Service Files (Complete Reference)
+# 03 — All 8 Controllers, All 26 Request/Response Shapes & All 7 Service Files (Complete Reference)
 
 This file lists every URL endpoint, live STOMP message channel, validation rule, JSON example, data `record` shape, and service business rule in Quiz Royale — explained in clear everyday English so you know exactly what goes in, what comes out, and why every rule exists.
 
@@ -7,7 +7,7 @@ This file lists every URL endpoint, live STOMP message channel, validation rule,
 ## Table of Contents
 1. [How Error JSON Always Looks](#1-how-error-json-always-looks)
 2. [All 8 Controllers & Real Request / Response Examples](#2-all-8-controllers--real-request--response-examples)
-3. [All 25 Top-Level `record` Shapes (`dto/`) & Validation Rules](#3-all-25-top-level-record-shapes-dto--validation-rules)
+3. [All 26 Top-Level `record` Shapes (`dto/`) & Validation Rules](#3-all-26-top-level-record-shapes-dto--validation-rules)
 4. [All 7 Service Files (`6` Spring `@Service` Beans + `PasswordPolicy`) — Method-by-Method Guide](#4-all-7-service-files-6-spring-service-beans--passwordpolicy--method-by-method-guide)
 
 ---
@@ -236,7 +236,7 @@ curl -X POST http://localhost:8080/api/admin/questions/import \
 | `POST` | `/api/battle/rooms/{roomCode}/leave` | None | `204 No Content` |
 | `POST` | `/api/battle/rooms/{roomCode}/ready` | `ReadyToggleRequest` | `200 BattleRoomStateResponse` (backup route used by `BattleRoomPage` if WebSocket is reconnecting) |
 | `POST` | `/api/battle/rooms/{roomCode}/start` | None | `200 BattleRoomStateResponse` (host only; needs `>= 2` players all ready; backup route if WebSocket is reconnecting) |
-| `POST` | `/api/battle/rooms/{roomCode}/next` | None | `200 BattleRoomStateResponse` (self-paced: advances **only the caller** to their next question once they answered the current one, or marks `viewerFinished = true` and completes the match if all connected players finished) |
+| `POST` | `/api/battle/rooms/{roomCode}/next` | Optional `@Valid BattleNextRequest` (`{ selectedOption }`) | `200 BattleRoomStateResponse` (1-click submit+lock+advance: records optional `selectedOption` and moves **only the caller** to their next question — or marks `viewerFinished = true` and completes the match if all connected players finished) |
 | `POST` | `/api/battle/rooms/{roomCode}/cancel` | None | `200 BattleRoomStateResponse` (host only) |
 
 ```json
@@ -340,9 +340,9 @@ stateDiagram-v2
 
 ---
 
-## 3. All 25 Top-Level `record` Shapes (`dto/`) & Validation Rules
+## 3. All 26 Top-Level `record` Shapes (`dto/`) & Validation Rules
 
-All **25 top-level DTO records** inside `dto/` are read-only Java `record` containers (values cannot change after creation):
+All **26 top-level DTO records** inside `dto/` are read-only Java `record` containers (values cannot change after creation):
 
 ### Auth & User (`dto/user/` — 4 records)
 1. **`RegisterRequest`**: `@NotBlank @Size(min=3, max=50) String username`, `@NotBlank @Email String email`, `@NotBlank @Pattern(PasswordPolicy.STRONG_PASSWORD_REGEX) String password` (`8–128` chars, upper + lower + number + special char, no spaces).
@@ -360,24 +360,25 @@ All **25 top-level DTO records** inside `dto/` are read-only Java `record` conta
 9. **`StartPracticeRequest`**: `Category category` (nullable = Mixed), `Difficulty difficulty` (nullable = All), `@Min(1) @Max(50) Integer questionCount` (defaults to `10`), `@NotNull PracticeMode mode`, `@Min(5) @Max(1800) Integer durationSeconds` (nullable for `UNTIMED`; defaults to `180` in `PracticeService`, UI presets `30s`, `1m`, `3m`, `5m`, `10m`, `30m`).
 10. **`PracticeAnswerRequest`**: `@NotNull OptionChoice selectedOption`.
 11. **`PracticeQuestionView`**: `(int questionNumber, String questionText, optionA..D, category, categoryDisplayName, difficulty, boolean answered, String selectedOption, String correctOption, String explanation, Boolean correct, Boolean timedOut)` — keeps `correctOption`, `explanation`, `correct`, and `timedOut` as `null` until the session reaches `COMPLETED`.
-12. **`PracticeSessionResponse`**: `(Long sessionId, String mode, String status, String category, String difficulty, int totalQuestions, int currentQuestionIndex, int answeredCount, int score, double accuracyPercentage, Integer durationSeconds, Instant sessionDeadline, Long remainingSeconds, PracticeQuestionView currentQuestion, List<PracticeQuestionView> review)` (keeps `score = 0`, `accuracyPercentage = 0.0`, and `review = []` while `IN_PROGRESS`; unlocks everything on `COMPLETED`).
+12. **`PracticeSessionResponse`**: `(Long sessionId, String mode, String status, String category, String difficulty, int totalQuestions, int currentQuestionIndex, int answeredCount, int score, double accuracyPercentage, Integer durationSeconds, Instant sessionDeadline, Long remainingSeconds, PracticeQuestionView currentQuestion, List<PracticeQuestionView> questions, List<PracticeQuestionView> review)` (while `IN_PROGRESS`, preloads all spoiler-free prompts in `questions[]` with `correctOption = null`/`explanation = null` while keeping `score = 0`, `accuracyPercentage = 0.0`, and `review = []`; unlocks everything on `COMPLETED` with `questions = []`).
 13. **`PracticeAnswerFeedbackResponse`**: `(Long sessionId, int questionNumber, boolean accepted, String selectedOption, int totalQuestions, boolean hasNextQuestion)` (spoiler-free confirmation without leaking correctness/explanation — used by `POST /api/practice/{id}/answer`, while React's UI uses `POST /api/practice/{id}/next` with `{ selectedOption }` to record and advance in 1 click).
 14. **`CategoryStatsResponse`**: `(String category, String displayName, long answeredCount, long correctCount, double accuracyPercentage)` (computes `0.1%` rounded accuracy automatically).
 
-### Live Battle (`dto/battle/` — 9 records)
+### Live Battle (`dto/battle/` — 10 records)
 15. **`CreateRoomRequest`**: `Category category` (nullable = Mixed), `Difficulty difficulty` (nullable = Mixed), `@Min(1) @Max(50) Integer questionCount` (default `10`), `@Min(5) @Max(1800) Integer durationSeconds` (default `180`, UI presets `30s`, `1m`, `3m`, `5m`, `10m`, `30m`), `@Min(2) @Max(8) Integer maxPlayers` (default `8`).
 16. **`ReadyToggleRequest`**: `(boolean ready)`.
 17. **`BattleAnswerRequest`**: `(@Min(1) int questionNumber, @NotNull OptionChoice selectedOption)`.
-18. **`BattleLeaderboardEntry`**: `(int rank, String username, int score, int correctAnswers, int answeredCount, int currentQuestionNumber, boolean finished, long totalResponseTimeMs, boolean host, boolean ready, boolean connected)` (`score` and `correctAnswers` stay `0` while `IN_PROGRESS` and unlock on `COMPLETED`).
-19. **`BattleQuestionView`**: `(int questionNumber, int totalQuestions, String questionText, optionA..D, category, categoryDisplayName, difficulty, boolean alreadyAnswered, String selectedOption)`.
-20. **`BattleQuestionReviewView`**: `(int questionNumber, String questionText, optionA..D, category, categoryDisplayName, difficulty, String correctOption, String explanation, String selectedOption, boolean answered, boolean correct)` (populated into `review[]` ONLY once `status === COMPLETED`).
-21. **`BattleRoomStateResponse`**: `(String roomCode, String status, String hostUsername, String category, String difficulty, int questionCount, int durationSeconds, int maxPlayers, Instant matchDeadline, long remainingSeconds, List<BattleLeaderboardEntry> participants, BattleQuestionView currentQuestion, boolean viewerFinished, List<BattleQuestionReviewView> review, String winnerUsername, Instant createdAt, Instant startedAt, Instant completedAt)`.
-22. **`BattleRoomEvent`**: `(EventType type, String roomCode, String message, BattleRoomStateResponse room, List<BattleLeaderboardEntry> leaderboard, String winnerUsername, Instant timestamp)` (`EventType`: `PLAYER_JOINED`, `PLAYER_LEFT`, `PLAYER_DISCONNECTED`, `PLAYER_RECONNECTED`, `READY_CHANGED`, `MATCH_STARTED`, `PROGRESS_UPDATED`, `MATCH_COMPLETED`, `ROOM_CANCELLED`).
-23. **`BattleSubmissionAck`**: `(boolean accepted, int questionNumber, String selectedOption, String reason, Instant timestamp)` (no `correct` or points fields — keeps right/wrong hidden until match ends).
+18. **`BattleNextRequest`**: `(@NotNull OptionChoice selectedOption)` (optional request body accepted on `POST /api/battle/rooms/{roomCode}/next` to submit, lock, and advance in 1 request).
+19. **`BattleLeaderboardEntry`**: `(int rank, String username, int score, int correctAnswers, int answeredCount, int currentQuestionNumber, boolean finished, long totalResponseTimeMs, boolean host, boolean ready, boolean connected)` (`score` and `correctAnswers` stay `0` while `IN_PROGRESS` and unlock on `COMPLETED`).
+20. **`BattleQuestionView`**: `(int questionNumber, int totalQuestions, String questionText, optionA..D, category, categoryDisplayName, difficulty, boolean alreadyAnswered, String selectedOption)`.
+21. **`BattleQuestionReviewView`**: `(int questionNumber, String questionText, optionA..D, category, categoryDisplayName, difficulty, String correctOption, String explanation, String selectedOption, boolean answered, boolean correct)` (populated into `review[]` ONLY once `status === COMPLETED`).
+22. **`BattleRoomStateResponse`**: `(String roomCode, String status, String hostUsername, String category, String difficulty, int questionCount, int durationSeconds, int maxPlayers, Instant matchDeadline, long remainingSeconds, List<BattleLeaderboardEntry> participants, BattleQuestionView currentQuestion, List<BattleQuestionView> questions, boolean viewerFinished, List<BattleQuestionReviewView> review, String winnerUsername, Instant createdAt, Instant startedAt, Instant completedAt)` (`questions[]` carries preloaded spoiler-free `BattleQuestionView` items for the caller during `IN_PROGRESS`, or empty `List.of()` on `null`-viewer room broadcasts).
+23. **`BattleRoomEvent`**: `(EventType type, String roomCode, String message, BattleRoomStateResponse room, List<BattleLeaderboardEntry> leaderboard, String winnerUsername, Instant timestamp)` (`EventType`: `PLAYER_JOINED`, `PLAYER_LEFT`, `PLAYER_DISCONNECTED`, `PLAYER_RECONNECTED`, `READY_CHANGED`, `MATCH_STARTED`, `PROGRESS_UPDATED`, `MATCH_COMPLETED`, `ROOM_CANCELLED`).
+24. **`BattleSubmissionAck`**: `(boolean accepted, int questionNumber, String selectedOption, String reason, Instant timestamp)` (no `correct` or points fields — keeps right/wrong hidden until match ends).
 
 ### WebSocket Diagnostics (`dto/websocket/` — 2 records)
-24. **`PingMessage`**: `(String message)`.
-25. **`PingResponse`**: `(String username, String reply, Instant timestamp)`.
+25. **`PingMessage`**: `(String message)`.
+26. **`PingResponse`**: `(String username, String reply, Instant timestamp)`.
 
 ---
 
@@ -429,23 +430,23 @@ Shared by startup seeding ([DataInitializer.java](../backend/src/main/java/com/q
 - **`getSession` (`Lines 185–192`):** `@Transactional` (intentionally not `readOnly`!) so opening/refreshing after `sessionDeadline` commits `finalizeExpiredSessionIfNeeded` (`timedOut = true, correct = false` on unreached rows) and returns unlocked review!
 - **`getCategoryStats` (`Lines 194–209`):** `@Transactional(readOnly = true)` — fetches `user_category_stats` rows once into an `EnumMap` and returns all `9` CS subjects (`0` counts where unpracticed).
 
-### 4.7 [BattleService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java) (`Lines 1–1253`)
+### 4.7 [BattleService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java) (`Lines 1–1286`)
 
 Every safety mechanism coordinating `2–8` players, continuous deadlines, self-paced `Next`, and reconnect recovery:
 
-1. **`256` Per-Room Locks (`LOCK_STRIPES = 256`, `Lines 64, 83, 108–110, 1029–1031`):** `lockStripes[Math.floorMod(code.hashCode(), 256)]` serializes concurrent operations inside the *same* room while letting independent rooms execute in parallel without contention.
-2. **`TransactionTemplate` Inside `synchronized (lock)` + `publishEvents` Outside (`Lines 155–207, 383–459, 482–583`):** SQL transactions commit **before** leaving `synchronized (lock)`, and `messagingTemplate.convertAndSend(...)` (`publishEvents`, `Lines 1188–1192`) fires afterward so clients never react to uncommitted rows and locks never hold during network I/O.
-3. **Lobby Creation, Join, Ready & Leave (`Lines 155–380, 965–1027`):**
-   - `generateUniqueRoomCode()` (`Lines 1222–1234`): generates `6`-char codes using `SecureRandom` from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (up to `15` collision retries).
-   - `joinRoom`: adds players while `WAITING` (enforcing `maxPlayers`), OR cancels pending `disconnectTimers` and restores `connected = true` + current question/review state on reconnect! Also lets `WAITING` non-participants inspect room metadata via `GET /api/battle/rooms/{code}` (`403` for non-participants once `IN_PROGRESS` / `COMPLETED`).
-   - `leaveRoom` (`Lines 965–1027`): removes `WAITING` row (`orphanRemoval`), promotes next host (`host=true, ready=true`) or cancels empty lobby; during `IN_PROGRESS`, sets `connected = false`, promotes connected host (`promoteConnectedHostInProgress`), cancels if `0` connected remain, or finishes if remaining connected players all finished.
-4. **Match Start & Flat Anti-Spoiler Scoring (`Lines 383–583, 1135–1159`):**
+1. **`256` Per-Room Locks (`LOCK_STRIPES = 256`):** `lockStripes[Math.floorMod(code.hashCode(), 256)]` serializes concurrent operations inside the *same* room while letting independent rooms execute in parallel without contention.
+2. **`TransactionTemplate` Inside `synchronized (lock)` + `publishEvents` Outside:** SQL transactions commit **before** leaving `synchronized (lock)`, and `messagingTemplate.convertAndSend(...)` (`publishEvents`) fires afterward so clients never react to uncommitted rows and locks never hold during network I/O.
+3. **Lobby Creation, Join, Ready & Leave (`Lines 155–380`):**
+   - `generateUniqueRoomCode()`: generates `6`-char codes using `SecureRandom` from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (up to `15` collision retries).
+   - `joinRoom`: adds players while `WAITING` (enforcing `maxPlayers`), OR cancels pending `disconnectTimers` and restores `connected = true` + current question/review state and preloaded `questions[]` on reconnect! Also lets `WAITING` non-participants inspect room metadata via `GET /api/battle/rooms/{code}` (`403` for non-participants once `IN_PROGRESS` / `COMPLETED`).
+   - `leaveRoom`: removes `WAITING` row (`orphanRemoval`), promotes next host (`host=true, ready=true`) or cancels empty lobby; during `IN_PROGRESS`, sets `connected = false`, promotes connected host (`promoteConnectedHostInProgress`), cancels if `0` connected remain, or finishes if remaining connected players all finished.
+4. **Match Start & Flat Anti-Spoiler Scoring (`Lines 485–547, 657–725`):**
    - `startMatch` resets participant match counters cleanly (`currentQuestionIndex=0, answeredCount=0, finished=false, ready=true, score=0, correctAnswers=0, totalResponseTimeMs=0, finalRank=null`), snapshots `BattleQuestion` rows, sets `matchDeadline`, and schedules `activeRoomTimers`.
-   - `submitAnswer` checks `7` ordered guards (`QuestionNumber >= 1`, room/user exist, `IN_PROGRESS`, before `matchDeadline`, participant not finished, `questionNumber - 1 == currentQuestionIndex`, first answer only), awards **`POINTS_PER_CORRECT = 100`** (`0` on wrong) internally, keeps live `score`/`correctAnswers` masked as `0`, and uses inner records `SubmissionOutcome` (`Lines 1236–1250`) and `AdvanceOutcome` (`Line 1252`) to carry timer decisions safely outside `synchronized`.
-5. **Self-Paced `Next`, Finalization & `3`-Tier Ranking (`Lines 587–727, 1033–1159`):**
-   - `advanceQuestion` (`POST /next`) checks answered state (`400` if unanswered), increments **only the caller's** `currentQuestionIndex` or marks `finished = true`.
+   - `recordParticipantAnswer` (`Lines 657–725`) saves `BattleAnswer` (`POINTS_PER_CORRECT = 100`, `0` on wrong), increments `answeredCount` and `totalResponseTimeMs`, keeps live `score`/`correctAnswers` masked as `0`, and is shared cleanly by both `submitAnswer` (`/answer`, checking `7` ordered guards including `questionNumber - 1 == currentQuestionIndex` and duplicate rejection) and `advanceQuestion` (`POST /next` with `BattleNextRequest`). Inner records `SubmissionOutcome` (`Lines 1269–1284`) and `AdvanceOutcome` (`Line 1285`) carry timer decisions safely outside `synchronized`.
+5. **1-Step Self-Paced `Next`, Finalization & `3`-Tier Ranking (`Lines 563–655, 737, 1063–1140`):**
+   - `advanceQuestion(user, roomCode, request)` (`POST /next`, overloaded at `Lines 563–655`): when `request` supplies `selectedOption` and the current question is unanswered, calls `recordParticipantAnswer` atomically inside the same room lock + transaction, rejects unanswered advances without an option (`400`), and increments **only the caller's** `currentQuestionIndex` or marks `finished = true` (cannot go back).
    - `finalizeMatch` triggers once `hasEveryConnectedPlayerFinished` becomes `true` OR when `completeMatchByTimeout` fires at `matchDeadline`, assigns `finalRank = 1..N` via `sortFinalStandings` (`score DESC -> totalResponseTimeMs ASC -> joinedAt ASC`), cancels live timers, unlocks scores & `review[]`, and broadcasts `MATCH_COMPLETED`.
-   - `buildStateResponse(room, viewerUserId)` (`Lines 1040–1114`) computes personalized `currentQuestion` / `viewerFinished` (during `IN_PROGRESS`) and `answersByQuestionId` `review[]` (`COMPLETED`) cleanly per viewer (`viewerUserId == null` on room-wide broadcasts so rival broadcasts never leak private question views!).
-6. **`4`-Thread Daemon Scheduler & Multi-Tab Presence (`Lines 78–82, 113–116, 729–964`):**
+   - `buildStateResponse(room, viewerUserId)` (`Line 1063`) loads the viewer's answers in 1 `findByBattleQuestionRoomIdAndUserId` query to populate `currentQuestion`, spoiler-free `questions[]` (`IN_PROGRESS`), `viewerFinished`, and `review[]` (`COMPLETED`) cleanly per viewer (`viewerUserId == null` on room-wide broadcasts so rival broadcasts carry `questions = []` and never leak private question views!).
+6. **`4`-Thread Daemon Scheduler & Multi-Tab Presence:**
    - `Executors.newScheduledThreadPool(4, ...)` named `"battle-scheduler"` runs exception-wrapped callbacks (`safeCompleteMatchByTimeout`, `safeHandleDisconnectGraceExpired`) across `activeRoomTimers` and `disconnectTimers` while pending timers sit in the delay queue using `0` threads (`@PreDestroy shutdownScheduler()` cleans up on shutdown).
    - `userActiveSessions` tracks open STOMP `sessionId`s per username via `SessionConnectedEvent` / `SessionDisconnectEvent` — only closing a player's **last** open tab starts the `30s` reconnect grace timer.

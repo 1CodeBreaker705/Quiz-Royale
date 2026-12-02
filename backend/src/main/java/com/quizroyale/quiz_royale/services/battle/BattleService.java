@@ -2,6 +2,7 @@ package com.quizroyale.quiz_royale.services.battle;
 
 import com.quizroyale.quiz_royale.dto.battle.BattleAnswerRequest;
 import com.quizroyale.quiz_royale.dto.battle.BattleLeaderboardEntry;
+import com.quizroyale.quiz_royale.dto.battle.BattleNextRequest;
 import com.quizroyale.quiz_royale.dto.battle.BattleQuestionReviewView;
 import com.quizroyale.quiz_royale.dto.battle.BattleQuestionView;
 import com.quizroyale.quiz_royale.dto.battle.BattleRoomEvent;
@@ -15,6 +16,7 @@ import com.quizroyale.quiz_royale.entities.battle.BattleQuestion;
 import com.quizroyale.quiz_royale.entities.battle.BattleRoom;
 import com.quizroyale.quiz_royale.entities.battle.BattleRoom.RoomStatus;
 import com.quizroyale.quiz_royale.entities.question.Question;
+import com.quizroyale.quiz_royale.entities.question.Question.OptionChoice;
 import com.quizroyale.quiz_royale.entities.user.User;
 import com.quizroyale.quiz_royale.repositories.battle.BattleAnswerRepository;
 import com.quizroyale.quiz_royale.repositories.battle.BattleParticipantRepository;
@@ -525,33 +527,7 @@ public class BattleService {
                     );
                 }
 
-                Instant qStart = (participant.getQuestionStartedAt() != null)
-                        ? participant.getQuestionStartedAt()
-                        : room.getStartedAt();
-                long elapsedMs = (qStart != null) ? Math.max(0L, Duration.between(qStart, now).toMillis()) : 0L;
-
-                boolean isCorrect = (request.selectedOption() == activeQuestion.getCorrectOption());
-                int points = isCorrect ? POINTS_PER_CORRECT : 0;
-
-                BattleAnswer answer = new BattleAnswer(
-                        activeQuestion,
-                        participant,
-                        user.getId(),
-                        request.selectedOption(),
-                        isCorrect,
-                        points,
-                        elapsedMs,
-                        now
-                );
-                answerRepository.save(answer);
-
-                participant.setScore(participant.getScore() + points);
-                participant.setTotalResponseTimeMs(participant.getTotalResponseTimeMs() + elapsedMs);
-                participant.setAnsweredCount(participant.getAnsweredCount() + 1);
-                if (isCorrect) {
-                    participant.setCorrectAnswers(participant.getCorrectAnswers() + 1);
-                }
-                participantRepository.save(participant);
+                recordParticipantAnswer(user, room, participant, activeQuestion, request.selectedOption(), now);
 
                 BattleRoom saved = roomRepository.save(room);
                 outboundEvents.add(roomUpdateEvent(
@@ -585,6 +561,10 @@ public class BattleService {
     }
 
     public BattleRoomStateResponse advanceQuestion(User user, String rawRoomCode) {
+        return advanceQuestion(user, rawRoomCode, null);
+    }
+
+    public BattleRoomStateResponse advanceQuestion(User user, String rawRoomCode, BattleNextRequest request) {
         String code = normalizeCode(rawRoomCode);
         Object lock = lockFor(code);
         List<BattleRoomEvent> outboundEvents = new ArrayList<>();
@@ -618,11 +598,17 @@ public class BattleService {
                         .findByRoomIdAndQuestionOrder(room.getId(), currentOrder)
                         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Current question not found"));
 
-                if (!answerRepository.existsByBattleQuestionIdAndUserId(currentQuestion.getId(), user.getId())) {
-                    throw new ResponseStatusException(
-                            HttpStatus.BAD_REQUEST,
-                            "Please select an option before moving to the next question"
-                    );
+                boolean alreadyAnswered = answerRepository.existsByBattleQuestionIdAndUserId(
+                        currentQuestion.getId(), user.getId()
+                );
+                if (!alreadyAnswered) {
+                    if (request == null || request.selectedOption() == null) {
+                        throw new ResponseStatusException(
+                                HttpStatus.BAD_REQUEST,
+                                "Please select an option before moving to the next question"
+                        );
+                    }
+                    recordParticipantAnswer(user, room, participant, currentQuestion, request.selectedOption(), now);
                 }
 
                 if (currentOrder + 1 < room.getQuestionCount()) {
@@ -666,6 +652,43 @@ public class BattleService {
         }
         publishEvents(outboundEvents);
         return response;
+    }
+
+    private void recordParticipantAnswer(
+            User user,
+            BattleRoom room,
+            BattleParticipant participant,
+            BattleQuestion question,
+            OptionChoice selectedOption,
+            Instant now
+    ) {
+        Instant qStart = (participant.getQuestionStartedAt() != null)
+                ? participant.getQuestionStartedAt()
+                : room.getStartedAt();
+        long elapsedMs = (qStart != null) ? Math.max(0L, Duration.between(qStart, now).toMillis()) : 0L;
+
+        boolean isCorrect = (selectedOption == question.getCorrectOption());
+        int points = isCorrect ? POINTS_PER_CORRECT : 0;
+
+        BattleAnswer answer = new BattleAnswer(
+                question,
+                participant,
+                user.getId(),
+                selectedOption,
+                isCorrect,
+                points,
+                elapsedMs,
+                now
+        );
+        answerRepository.save(answer);
+
+        participant.setScore(participant.getScore() + points);
+        participant.setTotalResponseTimeMs(participant.getTotalResponseTimeMs() + elapsedMs);
+        participant.setAnsweredCount(participant.getAnsweredCount() + 1);
+        if (isCorrect) {
+            participant.setCorrectAnswers(participant.getCorrectAnswers() + 1);
+        }
+        participantRepository.save(participant);
     }
 
     // ── MATCH TIMEOUT FINALIZATION ──────────────────────────────────────────
@@ -1046,6 +1069,7 @@ public class BattleService {
         List<BattleLeaderboardEntry> leaderboard = buildLeaderboardFromSorted(sorted, room.getQuestionCount(), !inProgress);
 
         BattleQuestionView currentQuestionView = null;
+        List<BattleQuestionView> questions = List.of();
         boolean viewerFinished = false;
         List<BattleQuestionReviewView> review = List.of();
 
@@ -1058,16 +1082,24 @@ public class BattleService {
             if (viewer != null) {
                 viewerFinished = viewer.isFinished();
                 if (!viewerFinished && viewer.getCurrentQuestionIndex() < room.getQuestions().size()) {
-                    BattleQuestion active = room.getQuestions().get(viewer.getCurrentQuestionIndex());
-                    Optional<BattleAnswer> viewerAnswer =
-                            answerRepository.findByBattleQuestionIdAndUserId(active.getId(), viewerUserId);
+                    Map<Long, BattleAnswer> answersByQuestionId = answerRepository
+                            .findByBattleQuestionRoomIdAndUserId(room.getId(), viewerUserId)
+                            .stream()
+                            .collect(Collectors.toMap(a -> a.getBattleQuestion().getId(), Function.identity()));
 
-                    currentQuestionView = BattleQuestionView.from(
-                            active,
-                            room.getQuestionCount(),
-                            viewerAnswer.isPresent(),
-                            viewerAnswer.map(a -> a.getSelectedOption().name()).orElse(null)
-                    );
+                    questions = room.getQuestions().stream()
+                            .map(q -> {
+                                BattleAnswer ans = answersByQuestionId.get(q.getId());
+                                return BattleQuestionView.from(
+                                        q,
+                                        room.getQuestionCount(),
+                                        ans != null,
+                                        ans != null ? ans.getSelectedOption().name() : null
+                                );
+                            })
+                            .toList();
+
+                    currentQuestionView = questions.get(viewer.getCurrentQuestionIndex());
                 }
             }
         } else if (completed && !room.getQuestions().isEmpty() && viewerUserId != null) {
@@ -1104,6 +1136,7 @@ public class BattleService {
                 remainingSeconds,
                 leaderboard,
                 currentQuestionView,
+                questions,
                 viewerFinished,
                 review,
                 winnerUsername,

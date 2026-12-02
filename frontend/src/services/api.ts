@@ -157,8 +157,11 @@ export const battleApi = {
     }),
   startMatch: (roomCode: string) =>
     apiFetch<BattleRoomStateResponse>(`/api/battle/rooms/${roomCode}/start`, { method: 'POST' }),
-  nextQuestion: (roomCode: string) =>
-    apiFetch<BattleRoomStateResponse>(`/api/battle/rooms/${roomCode}/next`, { method: 'POST' }),
+  nextQuestion: (roomCode: string, selectedOption?: OptionChoice) =>
+    apiFetch<BattleRoomStateResponse>(`/api/battle/rooms/${roomCode}/next`, {
+      method: 'POST',
+      body: selectedOption ? JSON.stringify({ selectedOption }) : undefined,
+    }),
   cancelRoom: (roomCode: string) =>
     apiFetch<BattleRoomStateResponse>(`/api/battle/rooms/${roomCode}/cancel`, { method: 'POST' }),
 };

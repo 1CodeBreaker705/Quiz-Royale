@@ -1,5 +1,6 @@
 package com.quizroyale.quiz_royale.controllers.battle;
 
+import com.quizroyale.quiz_royale.dto.battle.BattleNextRequest;
 import com.quizroyale.quiz_royale.dto.battle.BattleRoomStateResponse;
 import com.quizroyale.quiz_royale.dto.battle.CreateRoomRequest;
 import com.quizroyale.quiz_royale.dto.battle.ReadyToggleRequest;
@@ -81,9 +82,10 @@ public class BattleController {
     @PostMapping("/{roomCode}/next")
     public ResponseEntity<BattleRoomStateResponse> nextQuestion(
             @AuthenticationPrincipal User currentUser,
-            @PathVariable String roomCode
+            @PathVariable String roomCode,
+            @Valid @RequestBody(required = false) BattleNextRequest request
     ) {
-        return ResponseEntity.ok(battleService.advanceQuestion(currentUser, roomCode));
+        return ResponseEntity.ok(battleService.advanceQuestion(currentUser, roomCode, request));
     }
 
     @PostMapping("/{roomCode}/cancel")

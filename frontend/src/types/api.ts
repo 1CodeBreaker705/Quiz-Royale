@@ -111,6 +111,7 @@ export interface PracticeSessionResponse {
   sessionDeadline: string | null;
   remainingSeconds: number | null;
   currentQuestion: PracticeQuestionView | null;
+  questions: PracticeQuestionView[];
   review: PracticeQuestionView[];
 }
 
@@ -190,6 +191,7 @@ export interface BattleRoomStateResponse {
   remainingSeconds: number;
   participants: BattleLeaderboardEntry[];
   currentQuestion: BattleQuestionView | null;
+  questions: BattleQuestionView[];
   viewerFinished: boolean;
   review: BattleQuestionReviewView[];
   winnerUsername: string | null;

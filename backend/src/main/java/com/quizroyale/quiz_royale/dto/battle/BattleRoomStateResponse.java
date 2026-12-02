@@ -16,6 +16,7 @@ public record BattleRoomStateResponse(
         long remainingSeconds,
         List<BattleLeaderboardEntry> participants,
         BattleQuestionView currentQuestion,
+        List<BattleQuestionView> questions,
         boolean viewerFinished,
         List<BattleQuestionReviewView> review,
         String winnerUsername,

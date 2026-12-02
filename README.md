@@ -19,7 +19,7 @@ Quiz Royale/
 │   ├── src/main/java/.../
 │   │   ├── config/              # SecurityConfig, WebSocketConfig, DataInitializer, DatabaseUrlConfig, PostgresUrlNormalizer, GlobalExceptionHandler
 │   │   ├── controllers/         # REST & STOMP controllers by feature
-│   │   ├── dto/                 # 25 immutable Java record request/response contracts
+│   │   ├── dto/                 # 26 immutable Java record request/response contracts
 │   │   ├── entities/            # 9 JPA entities (H2 dev / PostgreSQL prod)
 │   │   ├── repositories/        # Spring Data JPA interfaces
 │   │   └── services/            # 6 Spring services + PasswordPolicy (JWT, CSV importer, Battle engine)
@@ -34,7 +34,7 @@ Quiz Royale/
 │   │   ├── components/          # Navbar, ToastBanner
 │   │   ├── context/             # AuthContext, ThemeContext (Light & Dark)
 │   │   ├── pages/               # AuthPage, DashboardPage, PracticePage, BattleRoomPage, AdminPage, SocketTestPage
-│   │   ├── services/            # REST client + STOMP WebSocket hook
+│   │   ├── services/            # REST client, STOMP WebSocket hook & quiz control/queue hooks
 │   │   ├── styles/              # Tailwind CSS v4 entry & base theme variant
 │   │   └── types/               # TypeScript DTO interfaces
 │   ├── vercel.json              # Vercel SPA route fallback (production frontend hosting)
@@ -71,7 +71,7 @@ Quiz Royale/
    ```
    Open [http://localhost:5173](http://localhost:5173).
 
-3. **Run Backend Tests** (`80` tests across `16` suites):
+3. **Run Backend Tests** (`82` tests across `16` suites):
    ```powershell
    cd "E:\Quiz Royale\backend"
    .\gradlew.bat clean test

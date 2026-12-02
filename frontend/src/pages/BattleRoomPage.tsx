@@ -16,19 +16,19 @@ import {
   XCircle,
   Zap,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ToastBanner, type ToastItem } from '../components/ToastBanner';
 import { ui } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { ApiError, battleApi } from '../services/api';
 import { useBattleSocket } from '../services/useBattleSocket';
+import { useQuizHotkeys, useSerializedStepQueue } from '../services/useQuizControls';
 import type {
   BattleLeaderboardEntry,
   BattleQuestionView,
   BattleRoomEvent,
   BattleRoomStateResponse,
-  BattleSubmissionAck,
   OptionChoice,
 } from '../types/api';
 
@@ -152,16 +152,23 @@ export function BattleRoomPage() {
   const navigate = useNavigate();
 
   const [room, setRoom] = useState<BattleRoomStateResponse | null>(null);
-  const [currentQuestion, setCurrentQuestion] = useState<BattleQuestionView | null>(null);
+  const [questions, setQuestions] = useState<BattleQuestionView[]>([]);
+  const [displayIndex, setDisplayIndex] = useState<number>(0);
   const [leaderboard, setLeaderboard] = useState<BattleLeaderboardEntry[]>([]);
   const [selectedOption, setSelectedOption] = useState<OptionChoice | null>(null);
-  const [ack, setAck] = useState<BattleSubmissionAck | null>(null);
   const [remainingSec, setRemainingSec] = useState<number>(0);
   const [eventsLog, setEventsLog] = useState<Array<{ id: number; text: string; type: string }>>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [submittingFinal, setSubmittingFinal] = useState(false);
+
+  const displayIndexRef = useRef(0);
+  displayIndexRef.current = displayIndex;
+  const questionsLengthRef = useRef(0);
+  questionsLengthRef.current = questions.length;
+  const { resetQueue, hasPending, getGeneration, awaitQueue, enqueueStep } = useSerializedStepQueue();
 
   const pushToast = useCallback((kind: ToastItem['kind'], text: string) => {
     const id = Date.now() + Math.random();
@@ -171,29 +178,65 @@ export function BattleRoomPage() {
     }, 4000);
   }, []);
 
-  const syncFromState = useCallback((state: BattleRoomStateResponse) => {
-    setRoom(state);
-    setLeaderboard(state.participants);
-    setCurrentQuestion(state.currentQuestion);
-    setSelectedOption(state.currentQuestion?.selectedOption ?? null);
-    setAck((prev) =>
-      state.currentQuestion && prev?.questionNumber === state.currentQuestion.questionNumber ? prev : null
-    );
-  }, []);
+  const syncFromState = useCallback(
+    (state: BattleRoomStateResponse, options?: { forceReset?: boolean }) => {
+      const forceReset = Boolean(options?.forceReset);
+      setRoom(state);
+      setLeaderboard(state.participants);
+
+      if (state.status !== 'IN_PROGRESS' || state.viewerFinished) {
+        resetQueue();
+        setSubmittingFinal(false);
+        setQuestions([]);
+        setDisplayIndex(0);
+        setSelectedOption(null);
+        return;
+      }
+
+      const nextPool =
+        state.questions && state.questions.length > 0
+          ? state.questions
+          : state.currentQuestion
+            ? [state.currentQuestion]
+            : [];
+      if (nextPool.length > 0) {
+        setQuestions(nextPool);
+      }
+
+      if (forceReset) {
+        resetQueue();
+        setSubmittingFinal(false);
+      } else if (hasPending()) {
+        return;
+      }
+
+      const serverIndex = state.currentQuestion ? Math.max(0, state.currentQuestion.questionNumber - 1) : 0;
+      const activeQ = nextPool[serverIndex] ?? state.currentQuestion;
+      if (forceReset || questionsLengthRef.current === 0 || serverIndex !== displayIndexRef.current) {
+        setDisplayIndex(serverIndex);
+        setSelectedOption(activeQ?.selectedOption ?? null);
+      } else if (activeQ?.selectedOption) {
+        setSelectedOption(activeQ.selectedOption);
+      }
+    },
+    [hasPending, resetQueue]
+  );
 
   const loadRoom = useCallback(async () => {
     if (!normalizedCode) return;
+    resetQueue();
+    setSubmittingFinal(false);
     setLoading(true);
     setError(null);
     try {
       const state = await battleApi.getRoom(normalizedCode);
-      syncFromState(state);
+      syncFromState(state, { forceReset: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to load battle room');
     } finally {
       setLoading(false);
     }
-  }, [normalizedCode, syncFromState]);
+  }, [normalizedCode, resetQueue, syncFromState]);
 
   useEffect(() => {
     loadRoom();
@@ -216,10 +259,11 @@ export function BattleRoomPage() {
         setRoom((prev) => {
           const next = ev.room!;
           if (!prev) return next;
-          // Keep viewer-specific currentQuestion/viewerFinished/review untouched during broadcast updates
+          // Keep viewer-specific questions/currentQuestion/viewerFinished/review untouched during broadcast updates
           return {
             ...next,
             currentQuestion: next.status === 'IN_PROGRESS' ? prev.currentQuestion : null,
+            questions: next.status === 'IN_PROGRESS' ? prev.questions : [],
             viewerFinished: next.status === 'IN_PROGRESS' ? prev.viewerFinished : next.viewerFinished,
             review: next.status === 'COMPLETED' ? prev.review : [],
           };
@@ -227,40 +271,23 @@ export function BattleRoomPage() {
       }
 
       if (ev.type === 'MATCH_STARTED') {
-        battleApi.joinRoom(normalizedCode).then(syncFromState).catch(() => {});
+        battleApi.joinRoom(normalizedCode).then((s) => syncFromState(s, { forceReset: true })).catch(() => {});
       } else if (ev.type === 'MATCH_COMPLETED') {
+        resetQueue();
+        setSubmittingFinal(false);
         pushToast('success', ev.message);
-        battleApi.getRoom(normalizedCode).then(syncFromState).catch(() => {});
+        battleApi.getRoom(normalizedCode).then((s) => syncFromState(s, { forceReset: true })).catch(() => {});
       } else if (ev.type === 'PLAYER_DISCONNECTED') {
         pushToast('warn', ev.message);
       } else if (ev.type === 'PLAYER_RECONNECTED') {
         pushToast('success', ev.message);
       } else if (ev.type === 'ROOM_CANCELLED') {
+        resetQueue();
+        setSubmittingFinal(false);
         pushToast('error', ev.message);
       }
     },
-    [normalizedCode, pushToast, syncFromState]
-  );
-
-  const handleAck = useCallback(
-    (submissionAck: BattleSubmissionAck) => {
-      setAck(submissionAck);
-      if (submissionAck.accepted) {
-        setCurrentQuestion((prev) =>
-          prev && prev.questionNumber === submissionAck.questionNumber
-            ? {
-                ...prev,
-                alreadyAnswered: true,
-                selectedOption: submissionAck.selectedOption,
-              }
-            : prev
-        );
-        pushToast('info', `Choice ${submissionAck.selectedOption} saved — click Next when ready`);
-      } else if (submissionAck.reason) {
-        pushToast('warn', submissionAck.reason);
-      }
-    },
-    [pushToast]
+    [normalizedCode, pushToast, resetQueue, syncFromState]
   );
 
   const handleWsError = useCallback(
@@ -270,37 +297,43 @@ export function BattleRoomPage() {
     [pushToast]
   );
 
-  const { wsStatus, sendReady, sendStart, sendAnswer, simulateDrop } = useBattleSocket({
+  const { wsStatus, sendReady, sendStart, simulateDrop } = useBattleSocket({
     roomCode: normalizedCode,
     token,
     enabled: socketEnabled,
     onEvent: handleRoomEvent,
-    onAck: handleAck,
     onWsError: handleWsError,
   });
 
   useEffect(() => {
     if (wsStatus === 'connected' && isParticipant) {
-      battleApi.joinRoom(normalizedCode).then(syncFromState).catch(() => {});
+      awaitQueue()
+        .then(() => battleApi.joinRoom(normalizedCode))
+        .then((s) => syncFromState(s))
+        .catch(() => {});
     }
-  }, [wsStatus, isParticipant, normalizedCode, syncFromState]);
+  }, [wsStatus, isParticipant, normalizedCode, awaitQueue, syncFromState]);
 
   useEffect(() => {
     if (!room || room.status !== 'IN_PROGRESS' || !room.matchDeadline) return;
     let fallbackTriggered = false;
+    const deadlineMs = new Date(room.matchDeadline).getTime();
     const tick = () => {
-      const diff = new Date(room.matchDeadline!).getTime() - Date.now();
+      const diff = deadlineMs - Date.now();
       const nextSec = Math.max(0, Math.ceil(diff / 1000));
       setRemainingSec(nextSec);
       if (diff <= -800 && !fallbackTriggered) {
         fallbackTriggered = true;
-        battleApi.getRoom(normalizedCode).then(syncFromState).catch(() => {});
+        awaitQueue()
+          .then(() => battleApi.getRoom(normalizedCode))
+          .then((s) => syncFromState(s, { forceReset: true }))
+          .catch(() => {});
       }
     };
     tick();
     const timer = window.setInterval(tick, 250);
     return () => window.clearInterval(timer);
-  }, [room, normalizedCode, syncFromState]);
+  }, [room?.roomCode, room?.status, room?.matchDeadline, normalizedCode, awaitQueue, syncFromState]);
 
   const me = leaderboard.find((p) => p.username === user?.username);
   const isHost = room?.hostUsername === user?.username;
@@ -369,29 +402,125 @@ export function BattleRoomPage() {
     }
   };
 
-  const handleAnswerClick = (opt: OptionChoice) => {
-    if (!currentQuestion || currentQuestion.alreadyAnswered || room?.viewerFinished || remainingSec <= 0) return;
-    const sent = sendAnswer(currentQuestion.questionNumber, opt);
-    if (sent) {
-      setSelectedOption(opt);
-    } else {
-      pushToast('warn', 'Socket reconnecting — please retry once connected');
-    }
-  };
+  const activePool = useMemo(() => {
+    if (questions.length > 0) return questions;
+    return room?.currentQuestion ? [room.currentQuestion] : [];
+  }, [questions, room?.currentQuestion]);
 
-  const handleNextClick = async () => {
-    if (!currentQuestion || busy) return;
-    setBusy(true);
-    try {
-      const nextState = await battleApi.nextQuestion(normalizedCode);
-      setAck(null);
-      syncFromState(nextState);
-    } catch (err) {
-      pushToast('error', err instanceof ApiError ? err.message : 'Unable to advance question');
-    } finally {
-      setBusy(false);
+  const displayedQuestion = activePool[displayIndex] ?? room?.currentQuestion ?? null;
+
+  const handleOptionSelect = useCallback(
+    (opt: OptionChoice) => {
+      if (
+        !isParticipant ||
+        !room ||
+        room.status !== 'IN_PROGRESS' ||
+        room.viewerFinished ||
+        submittingFinal ||
+        remainingSec <= 0 ||
+        !displayedQuestion ||
+        displayedQuestion.alreadyAnswered
+      ) {
+        return;
+      }
+      setSelectedOption(opt);
+    },
+    [isParticipant, room, submittingFinal, remainingSec, displayedQuestion]
+  );
+
+  const handleNextClick = useCallback(async () => {
+    if (!room || room.status !== 'IN_PROGRESS' || !displayedQuestion || submittingFinal || remainingSec <= 0) return;
+    if (!displayedQuestion.alreadyAnswered && !selectedOption) return;
+
+    const choiceToSend = displayedQuestion.alreadyAnswered ? undefined : (selectedOption ?? undefined);
+    const totalCount = room.questionCount || activePool.length;
+    const canAdvanceImmediately = displayIndex + 1 < totalCount && displayIndex + 1 < activePool.length;
+
+    if (canAdvanceImmediately) {
+      const nextIdx = displayIndex + 1;
+      const nextPrompt = activePool[nextIdx];
+      setDisplayIndex(nextIdx);
+      setSelectedOption(nextPrompt?.selectedOption ?? null);
+
+      enqueueStep(() => battleApi.nextQuestion(normalizedCode, choiceToSend), {
+        onSuccess: (nextState) => {
+          if (nextState.status === 'COMPLETED' || nextState.status === 'CANCELLED' || nextState.viewerFinished) {
+            syncFromState(nextState, { forceReset: true });
+            return true;
+          }
+          setRoom((prev) =>
+            prev
+              ? {
+                  ...nextState,
+                  questions: prev.questions.length > 0 ? prev.questions : nextState.questions,
+                  currentQuestion: prev.currentQuestion,
+                }
+              : nextState
+          );
+          setLeaderboard(nextState.participants);
+          return false;
+        },
+        onFailure: async (err) => {
+          pushToast('error', err instanceof ApiError ? err.message : 'Unable to save answer — syncing match state');
+          try {
+            const recovered = await battleApi.getRoom(normalizedCode);
+            syncFromState(recovered, { forceReset: true });
+          } catch {
+            // ignore recovery error
+          }
+        },
+      });
+      return;
     }
-  };
+
+    const generation = getGeneration();
+    setSubmittingFinal(true);
+    try {
+      await awaitQueue();
+      if (getGeneration() !== generation) return;
+      const nextState = await battleApi.nextQuestion(normalizedCode, choiceToSend);
+      syncFromState(nextState, { forceReset: true });
+    } catch (err) {
+      if (getGeneration() !== generation) return;
+      pushToast('error', err instanceof ApiError ? err.message : 'Unable to advance question');
+      try {
+        const recovered = await battleApi.getRoom(normalizedCode);
+        syncFromState(recovered, { forceReset: true });
+      } catch {
+        // ignore
+      }
+    } finally {
+      setSubmittingFinal(false);
+    }
+  }, [
+    room,
+    displayedQuestion,
+    submittingFinal,
+    remainingSec,
+    selectedOption,
+    activePool,
+    displayIndex,
+    enqueueStep,
+    normalizedCode,
+    syncFromState,
+    pushToast,
+    getGeneration,
+    awaitQueue,
+  ]);
+
+  useQuizHotkeys({
+    enabled: Boolean(
+      isParticipant &&
+        room?.status === 'IN_PROGRESS' &&
+        !room.viewerFinished &&
+        displayedQuestion &&
+        remainingSec > 0 &&
+        !submittingFinal
+    ),
+    canNext: Boolean((selectedOption || displayedQuestion?.alreadyAnswered) && remainingSec > 0 && !submittingFinal),
+    onSelect: handleOptionSelect,
+    onNext: handleNextClick,
+  });
 
   const copyCode = () => {
     navigator.clipboard?.writeText(normalizedCode);
@@ -571,8 +700,8 @@ export function BattleRoomPage() {
                 <span className="font-mono text-[12.5px] font-bold text-[#5d5368] dark:text-[#afa4be]">
                   {room.viewerFinished
                     ? `COMPLETED ALL ${room.questionCount} QUESTIONS`
-                    : currentQuestion
-                      ? `QUESTION ${currentQuestion.questionNumber} / ${currentQuestion.totalQuestions} · ${currentQuestion.categoryDisplayName} · ${currentQuestion.difficulty}`
+                    : displayedQuestion
+                      ? `QUESTION ${displayedQuestion.questionNumber} / ${displayedQuestion.totalQuestions} · ${displayedQuestion.categoryDisplayName} · ${displayedQuestion.difficulty}`
                       : `LOADING QUESTION...`}
                 </span>
                 <span
@@ -607,23 +736,28 @@ export function BattleRoomPage() {
                   </p>
                 </div>
               ) : (
-                currentQuestion && (
+                displayedQuestion && (
                   <>
                     <p className="mt-0 mb-4.5 text-[18.5px] leading-[1.45] font-bold tracking-[-0.015em]">
-                      {currentQuestion.questionText}
+                      {displayedQuestion.questionText}
                     </p>
 
                     <div className="grid gap-2.5">
                       {OPTIONS.map((opt) => {
-                        const text = currentQuestion[`option${opt}` as keyof BattleQuestionView] as string;
-                        const isSelected = (currentQuestion.selectedOption ?? selectedOption) === opt;
+                        const text = displayedQuestion[`option${opt}` as keyof BattleQuestionView] as string;
+                        const isSelected = (displayedQuestion.selectedOption ?? selectedOption) === opt;
 
                         return (
                           <button
                             key={opt}
                             type="button"
-                            disabled={!isParticipant || currentQuestion.alreadyAnswered || remainingSec <= 0}
-                            onClick={() => handleAnswerClick(opt)}
+                            disabled={
+                              !isParticipant ||
+                              Boolean(displayedQuestion.alreadyAnswered) ||
+                              submittingFinal ||
+                              remainingSec <= 0
+                            }
+                            onClick={() => handleOptionSelect(opt)}
                             className={`flex w-full cursor-pointer items-center gap-3 rounded-[10px] border px-3.5 py-3 text-left text-[14.5px] font-medium transition disabled:cursor-default ${
                               isSelected ? ui.optionSelected : ui.optionIdle
                             }`}
@@ -645,21 +779,25 @@ export function BattleRoomPage() {
                       <div className="text-[13px] text-[#5d5368] dark:text-[#afa4be]">
                         {remainingSec <= 0
                           ? 'Battle time expired — finalizing all scores...'
-                          : currentQuestion.alreadyAnswered || ack?.accepted
-                            ? `Choice ${currentQuestion.selectedOption ?? selectedOption} locked in.`
-                            : 'Select an option above, then click Next.'}
+                          : displayedQuestion.alreadyAnswered
+                            ? `Choice ${displayedQuestion.selectedOption} locked in.`
+                            : 'Pick an option (A-D / 1-4) and switch anytime — locked once you press Next (Enter).'}
                       </div>
 
                       <button
                         type="button"
                         className={`${ui.btnBase} ${ui.btnPrimary}`}
-                        disabled={!currentQuestion.alreadyAnswered || busy || remainingSec <= 0}
+                        disabled={
+                          (!selectedOption && !displayedQuestion.alreadyAnswered) ||
+                          submittingFinal ||
+                          remainingSec <= 0
+                        }
                         onClick={handleNextClick}
                       >
                         <span>
-                          {busy
-                            ? 'Loading...'
-                            : currentQuestion.questionNumber >= currentQuestion.totalQuestions
+                          {submittingFinal
+                            ? 'Finishing...'
+                            : displayedQuestion.questionNumber >= displayedQuestion.totalQuestions
                               ? 'Finish Battle'
                               : 'Next Question'}
                         </span>

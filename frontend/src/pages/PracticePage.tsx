@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ui } from '../components/ui';
 import { ApiError, practiceApi, questionApi } from '../services/api';
+import { useQuizHotkeys, useSerializedStepQueue } from '../services/useQuizControls';
 import type {
   Category,
   CategoryStatsResponse,
@@ -57,11 +58,15 @@ export function PracticePage() {
   const [durationSeconds, setDurationSeconds] = useState(180);
 
   const [session, setSession] = useState<PracticeSessionResponse | null>(null);
+  const [displayIndex, setDisplayIndex] = useState<number>(0);
   const [selected, setSelected] = useState<OptionChoice | null>(null);
   const [remainingSec, setRemainingSec] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [submittingFinal, setSubmittingFinal] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const { resetQueue, getGeneration, awaitQueue, enqueueStep } = useSerializedStepQueue();
 
   const loadLauncher = useCallback(async () => {
     setLoading(true);
@@ -82,32 +87,49 @@ export function PracticePage() {
     return map;
   }, [stats]);
 
-  const loadSession = useCallback(async (id: number) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await practiceApi.getSession(id);
+  const applyAuthoritativeSession = useCallback(
+    (res: PracticeSessionResponse) => {
+      resetQueue();
+      setSubmittingFinal(false);
       setSession(res);
-      setSelected(res.currentQuestion?.selectedOption ?? null);
+      setDisplayIndex(res.currentQuestionIndex);
+      const activeQ = res.questions?.[res.currentQuestionIndex] ?? res.currentQuestion;
+      setSelected(activeQ?.selectedOption ?? null);
       if (res.remainingSeconds != null) {
         setRemainingSec(res.remainingSeconds);
       }
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to load practice session');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    [resetQueue]
+  );
+
+  const loadSession = useCallback(
+    async (id: number) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await practiceApi.getSession(id);
+        applyAuthoritativeSession(res);
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : 'Failed to load practice session');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [applyAuthoritativeSession]
+  );
 
   useEffect(() => {
     if (sessionId) {
       loadSession(Number(sessionId));
     } else {
+      resetQueue();
+      setSubmittingFinal(false);
       setSession(null);
+      setDisplayIndex(0);
       setSelected(null);
       loadLauncher();
     }
-  }, [sessionId, loadSession, loadLauncher]);
+  }, [sessionId, loadSession, loadLauncher, resetQueue]);
 
   // Continuous whole-session timer for TIMED practice; auto-finalizes at 00:00
   useEffect(() => {
@@ -115,64 +137,124 @@ export function PracticePage() {
       return;
     }
     let finalized = false;
+    const deadlineMs = new Date(session.sessionDeadline).getTime();
+    const targetSessionId = session.sessionId;
     const update = () => {
-      const diffMs = new Date(session.sessionDeadline!).getTime() - Date.now();
+      const diffMs = deadlineMs - Date.now();
       const nextSec = Math.max(0, Math.ceil(diffMs / 1000));
       setRemainingSec(nextSec);
       if (diffMs <= 0 && !finalized) {
         finalized = true;
-        window.setTimeout(() => {
-          practiceApi
-            .getSession(session.sessionId)
-            .then((updated) => {
-              setSession(updated);
-              setSelected(updated.currentQuestion?.selectedOption ?? null);
-            })
-            .catch(() => {});
+        window.setTimeout(async () => {
+          try {
+            await awaitQueue();
+            const updated = await practiceApi.getSession(targetSessionId);
+            applyAuthoritativeSession(updated);
+          } catch {
+            // ignore transient timeout refresh error
+          }
         }, 350);
       }
     };
     update();
     const timer = window.setInterval(update, 250);
     return () => window.clearInterval(timer);
+  }, [session?.sessionId, session?.status, session?.mode, session?.sessionDeadline, awaitQueue, applyAuthoritativeSession]);
+
+  const questionPool = useMemo(() => {
+    if (!session) return [];
+    if (session.questions && session.questions.length > 0) return session.questions;
+    return session.currentQuestion ? [session.currentQuestion] : [];
   }, [session]);
 
-  const handleNext = useCallback(async () => {
-    if (!session || busy) return;
-    if (!session.currentQuestion?.answered && !selected) return;
+  const activeQuestion = questionPool[displayIndex] ?? session?.currentQuestion ?? null;
 
-    setBusy(true);
+  const handleSelectOption = useCallback(
+    (opt: OptionChoice) => {
+      if (!session || session.status !== 'IN_PROGRESS' || submittingFinal || activeQuestion?.answered) return;
+      setSelected(opt);
+    },
+    [session, submittingFinal, activeQuestion?.answered]
+  );
+
+  const handleNext = useCallback(async () => {
+    if (!session || session.status !== 'IN_PROGRESS' || submittingFinal || !activeQuestion) return;
+    if (!activeQuestion.answered && !selected) return;
+
+    const targetSessionId = session.sessionId;
+    const choiceToSend = activeQuestion.answered ? undefined : (selected ?? undefined);
+    const totalCount = session.totalQuestions || questionPool.length;
+    const canAdvanceImmediately = displayIndex + 1 < totalCount && displayIndex + 1 < questionPool.length;
+
+    if (canAdvanceImmediately) {
+      const nextIdx = displayIndex + 1;
+      const nextPrompt = questionPool[nextIdx];
+      setDisplayIndex(nextIdx);
+      setSelected(nextPrompt?.selectedOption ?? null);
+      setError(null);
+
+      enqueueStep(() => practiceApi.nextQuestion(targetSessionId, choiceToSend), {
+        onSuccess: (updated) => {
+          if (updated.status === 'COMPLETED') {
+            setSession(updated);
+            setSelected(null);
+            return true;
+          }
+          setSession(updated);
+          return false;
+        },
+        onFailure: async (err) => {
+          setError(err instanceof ApiError ? err.message : 'Unable to save answer — syncing current question');
+          try {
+            const recovered = await practiceApi.getSession(targetSessionId);
+            applyAuthoritativeSession(recovered);
+          } catch {
+            // keep error banner
+          }
+        },
+      });
+      return;
+    }
+
+    const generation = getGeneration();
+    setSubmittingFinal(true);
     setError(null);
     try {
-      const choiceToSend = session.currentQuestion?.answered ? undefined : (selected ?? undefined);
-      const next = await practiceApi.nextQuestion(session.sessionId, choiceToSend);
-      setSession(next);
-      setSelected(next.currentQuestion?.selectedOption ?? null);
+      await awaitQueue();
+      if (getGeneration() !== generation) return;
+      const next = await practiceApi.nextQuestion(targetSessionId, choiceToSend);
+      applyAuthoritativeSession(next);
     } catch (err) {
+      if (getGeneration() !== generation) return;
       setError(err instanceof ApiError ? err.message : 'Unable to advance to next question');
-    } finally {
-      setBusy(false);
-    }
-  }, [session, busy, selected]);
-
-  useEffect(() => {
-    if (!session || session.status !== 'IN_PROGRESS') return;
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      const key = e.key.toUpperCase();
-      if (key === 'A' || key === '1') setSelected('A');
-      else if (key === 'B' || key === '2') setSelected('B');
-      else if (key === 'C' || key === '3') setSelected('C');
-      else if (key === 'D' || key === '4') setSelected('D');
-      else if (e.key === 'Enter' && (selected || session.currentQuestion?.answered)) {
-        e.preventDefault();
-        handleNext();
+      try {
+        const recovered = await practiceApi.getSession(targetSessionId);
+        applyAuthoritativeSession(recovered);
+      } catch {
+        // ignore
       }
-    };
+    } finally {
+      setSubmittingFinal(false);
+    }
+  }, [
+    session,
+    submittingFinal,
+    activeQuestion,
+    selected,
+    questionPool,
+    displayIndex,
+    enqueueStep,
+    applyAuthoritativeSession,
+    getGeneration,
+    awaitQueue,
+  ]);
 
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [session, selected, handleNext]);
+  useQuizHotkeys({
+    enabled: Boolean(session && session.status === 'IN_PROGRESS' && !submittingFinal && activeQuestion),
+    canNext: Boolean((selected || activeQuestion?.answered) && !submittingFinal),
+    onSelect: handleSelectOption,
+    onNext: handleNext,
+  });
 
   const handleStart = async (overrideCat?: Category | '', overrideCount?: number) => {
     setBusy(true);
@@ -550,10 +632,10 @@ export function PracticePage() {
     );
   }
 
-  const q = session.currentQuestion;
+  const q = activeQuestion;
   const totalSec = session.durationSeconds || 180;
   const timerPct = session.mode === 'TIMED' ? Math.max(0, Math.min(100, (remainingSec / totalSec) * 100)) : 100;
-  const hasMoreQuestions = session.currentQuestionIndex + 1 < session.totalQuestions;
+  const hasMoreQuestions = displayIndex + 1 < (session.totalQuestions || questionPool.length);
 
   return (
     <main className={ui.pageNarrow}>
@@ -611,8 +693,8 @@ export function PracticePage() {
                 <button
                   key={opt}
                   type="button"
-                  disabled={busy}
-                  onClick={() => setSelected(opt)}
+                  disabled={submittingFinal || Boolean(q.answered)}
+                  onClick={() => handleSelectOption(opt)}
                   className={`flex w-full cursor-pointer items-center gap-3 rounded-[10px] border px-3.5 py-3 text-left text-[14.5px] font-medium transition disabled:cursor-default ${
                     isSelected ? ui.optionSelected : ui.optionIdle
                   }`}
@@ -632,16 +714,18 @@ export function PracticePage() {
 
           <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs text-[#877a94] dark:text-[#7c708e]">
-              Pick an option (<span className="font-mono">A-D</span> / <span className="font-mono">1-4</span>), then
-              click Next (<span className="font-mono">Enter</span>) — answers & explanations reveal at the end.
+              Pick an option (<span className="font-mono">A-D</span> / <span className="font-mono">1-4</span>) and
+              switch anytime — locked once you press Next (<span className="font-mono">Enter</span>).
             </span>
             <button
               type="button"
               className={`${ui.btnBase} ${ui.btnPrimary}`}
-              disabled={(!selected && !q.answered) || busy}
+              disabled={(!selected && !q.answered) || submittingFinal}
               onClick={handleNext}
             >
-              <span>{busy ? 'Saving...' : hasMoreQuestions ? 'Next Question' : 'Finish & View Review'}</span>
+              <span>
+                {submittingFinal ? 'Finishing...' : hasMoreQuestions ? 'Next Question' : 'Finish & View Review'}
+              </span>
               <ArrowRight size={15} />
             </button>
           </div>

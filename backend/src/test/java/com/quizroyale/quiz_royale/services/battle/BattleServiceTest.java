@@ -1,6 +1,8 @@
 package com.quizroyale.quiz_royale.services.battle;
 
 import com.quizroyale.quiz_royale.dto.battle.BattleAnswerRequest;
+import com.quizroyale.quiz_royale.dto.battle.BattleLeaderboardEntry;
+import com.quizroyale.quiz_royale.dto.battle.BattleNextRequest;
 import com.quizroyale.quiz_royale.dto.battle.BattleQuestionView;
 import com.quizroyale.quiz_royale.dto.battle.BattleRoomEvent;
 import com.quizroyale.quiz_royale.dto.battle.BattleRoomStateResponse;
@@ -363,5 +365,64 @@ class BattleServiceTest {
         assertThat(completedState.status()).isEqualTo("COMPLETED");
         assertThat(completedState.winnerUsername()).isEqualTo("alice");
         assertThat(completedState.review()).hasSize(2);
+    }
+
+    @Test
+    void advanceQuestion_withNextRequest_submitsLocksAndBroadcastsMaskedProgressInOneStep() {
+        BattleRoom room = new BattleRoom("ABC123", alice, Category.DSA, Difficulty.EASY, 2, 180, 2);
+        ReflectionTestUtils.setField(room, "id", 10L);
+        room.setStatus(BattleRoom.RoomStatus.IN_PROGRESS);
+        Instant now = Instant.now();
+        room.setStartedAt(now.minusSeconds(3));
+        room.setMatchDeadline(now.plusSeconds(177));
+
+        BattleParticipant aliceP = new BattleParticipant(alice, true, true);
+        aliceP.setQuestionStartedAt(now.minusSeconds(3));
+        BattleParticipant bobP = new BattleParticipant(bob, false, true);
+        bobP.setQuestionStartedAt(now.minusSeconds(3));
+        room.addParticipant(aliceP);
+        room.addParticipant(bobP);
+
+        Question q1 = new Question("Q1?", "A1", "B1", "C1", "D1",
+                OptionChoice.B, "Exp1", Category.DSA, Difficulty.EASY);
+        q1.setId(100L);
+        Question q2 = new Question("Q2?", "A2", "B2", "C2", "D2",
+                OptionChoice.C, "Exp2", Category.DSA, Difficulty.EASY);
+        q2.setId(101L);
+        BattleQuestion bq1 = new BattleQuestion(0, q1);
+        bq1.setId(500L);
+        BattleQuestion bq2 = new BattleQuestion(1, q2);
+        bq2.setId(501L);
+        room.addQuestion(bq1);
+        room.addQuestion(bq2);
+
+        when(roomRepository.findByRoomCode("ABC123")).thenReturn(Optional.of(room));
+        when(participantRepository.findByRoomIdAndUserId(10L, alice.getId())).thenReturn(Optional.of(aliceP));
+        when(battleQuestionRepository.findByRoomIdAndQuestionOrder(10L, 0)).thenReturn(Optional.of(bq1));
+        when(answerRepository.existsByBattleQuestionIdAndUserId(500L, alice.getId())).thenReturn(false);
+        when(roomRepository.save(room)).thenReturn(room);
+
+        assertThatThrownBy(() -> battleService.advanceQuestion(alice, "ABC123", new BattleNextRequest(null)))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST));
+
+        BattleRoomStateResponse response = battleService.advanceQuestion(
+                alice, "ABC123", new BattleNextRequest(OptionChoice.B)
+        );
+
+        assertThat(aliceP.getScore()).isEqualTo(100);
+        assertThat(aliceP.getCorrectAnswers()).isEqualTo(1);
+        assertThat(aliceP.getAnsweredCount()).isEqualTo(1);
+        assertThat(aliceP.getCurrentQuestionIndex()).isEqualTo(1);
+        assertThat(response.currentQuestion().questionNumber()).isEqualTo(2);
+        assertThat(response.questions()).hasSize(2);
+
+        ArgumentCaptor<BattleRoomEvent> eventCaptor = ArgumentCaptor.forClass(BattleRoomEvent.class);
+        verify(messagingTemplate).convertAndSend(eq("/topic/room/ABC123"), eventCaptor.capture());
+        assertThat(eventCaptor.getValue().type()).isEqualTo(BattleRoomEvent.EventType.PROGRESS_UPDATED);
+        assertThat(eventCaptor.getValue().leaderboard()).allSatisfy((BattleLeaderboardEntry entry) ->
+                assertThat(entry.score()).isZero()
+        );
     }
 }

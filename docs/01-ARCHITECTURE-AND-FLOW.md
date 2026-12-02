@@ -127,7 +127,7 @@ When you run `.\gradlew.bat bootRun` (or `java -jar app.jar` in Docker), Java ru
 | `27, 35` | `runtimeOnly 'org.postgresql:postgresql'` & `'com.h2database:h2'` | Bundles both DB drivers so local runs use H2 in memory and prod runs use PostgreSQL without editing Java code |
 | `28–33` | `testImplementation 'spring-boot-starter-*-test'` + `junit-platform-launcher` | Installs JUnit 5, Mockito, `MockMvc`, `@DataJpaTest`, and `WebSocketStompClient` for running tests |
 | `38–40` | `io.jsonwebtoken:jjwt-api/impl/jackson:0.12.6` | Gives `JwtService` the `jjwt` functions to build and check JWT login tokens |
-| `43–45` | `tasks.named('test') { useJUnitPlatform() }` | Enables JUnit 5 so `.\gradlew.bat clean test` runs all `80` tests across `16` suites |
+| `43–45` | `tasks.named('test') { useJUnitPlatform() }` | Enables JUnit 5 so `.\gradlew.bat clean test` runs all `82` tests across `16` suites |
 
 ---
 
@@ -323,8 +323,8 @@ sequenceDiagram
 
 ### Flow B: Solo Practice Session
 1. Browser posts `POST /api/practice/start` with JWT. `JwtAuthenticationFilter` loads `User` so `@AuthenticationPrincipal User` receives the caller.
-2. `PracticeService.startSession` (`@Transactional`) checks enough matching questions exist (`400` if too few), shuffles randomly, copies chosen questions into `practice_questions` snapshot rows (no FK to `questions`), sets one whole-session `sessionDeadline` if `TIMED` (`30s`–`30m`, default `180s`), and returns `PracticeSessionResponse` with `score: 0`, `review: []`, `correctOption: null`, and `explanation: null`.
-3. React updates the continuous `mm:ss` countdown every `250ms` via `new Date(sessionDeadline).getTime() - Date.now()`. During active practice, picking `A–D` / `1–4` highlights your choice without revealing right/wrong or explanations; pressing `Enter` or clicking **`Next Question`** calls `POST /api/practice/{sessionId}/next` (`{"selectedOption": "..."}`) to record your pick, update `UserCategoryStats`, and move to the next question in 1 click.
+2. `PracticeService.startSession` (`@Transactional`) checks enough matching questions exist (`400` if too few), shuffles randomly, copies chosen questions into `practice_questions` snapshot rows (no FK to `questions`), sets one whole-session `sessionDeadline` if `TIMED` (`30s`–`30m`, default `180s`), and returns `PracticeSessionResponse` with `score: 0`, `review: []`, `correctOption: null`, `explanation: null`, and preloaded spoiler-free `questions[]`. `PracticeSessionRepository.findById` uses `@EntityGraph(attributePaths = {"user", "questions"})` to fetch session, owner, and questions in one SQL query.
+3. React updates the continuous `mm:ss` countdown every `250ms` via `new Date(sessionDeadline).getTime() - Date.now()`. During active practice, picking `A–D` / `1–4` toggles your local choice freely (`0ms`, zero auto-lock or spoiler reveal); pressing `Enter` or clicking **`Next Question`** locks that question locally, steps immediately onto preloaded `questions[]` (`0ms` transition wait), and dispatches `POST /api/practice/{sessionId}/next` (`{"selectedOption": "..."}`) through `useSerializedStepQueue` to record your pick and update `UserCategoryStats` (**`Finish & View Review`** waits for queued saves before unlocking results).
 4. Once you finish the final question (or when `Instant.now().isAfter(sessionDeadline)` expires and `getSession` / `nextQuestion` runs), `PracticeService` marks any remaining unanswered questions `timedOut = true` and flips `status = COMPLETED`, unlocking your final score, accuracy %, right/wrong/time-expired badges, and full `review[]` explanations! *(Full trace in [06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md § Part 1](06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md#part-1--how-solo-practice-works-in-real-time).)*
 
 ### Flow C: Live Multiplayer Battle Engine (`BattleService`)
@@ -333,10 +333,11 @@ sequenceDiagram
 3. **Host Start & Safe Room Locking:**
    - Guests toggle Ready (`/app/room/{code}/ready`); Host clicks Start (`/app/room/{code}/start`).
    - Every room edit grabs `synchronized (lockFor(code))` (one of `256` per-room lock objects via `Math.floorMod(code.hashCode(), 256)`), runs SQL inside `TransactionTemplate` so DB commits *before* releasing the lock, and only *then* sends STOMP broadcasts (`publishEvents`) and sets timers so nobody reacts to unsaved DB rows.
-4. **Answering, Self-Paced `Next` & Whole-Battle Timer:**
-   - Client sends `/app/room/{code}/answer` (deliberately skipping `@Valid` on `BattleWebSocketController.submitAnswer` so bad inputs return a clean private rejection message instead of throwing errors!).
+4. **Local Toggling, 1-Step Self-Paced `Next` & Whole-Battle Timer:**
+   - Selecting `A–D` / `1–4` stays purely local in React with **zero auto-locking** and **zero per-click network sends**, so players can switch choices freely at `0ms`.
+   - Clicking **`Next Question`** / **`Finish Battle`** (or pressing `Enter`) locks that question locally, switches immediately onto preloaded spoiler-free `questions[]` (`0ms` wait on non-final steps), and sends `POST /api/battle/rooms/{code}/next` (`{"selectedOption": "..."}` via `BattleNextRequest`) sequentially through `useSerializedStepQueue` — recording + locking the pick and advancing only the caller (`BattleWebSocketController.submitAnswer` at `/app/room/{code}/answer`, without `@Valid`, remains supported for legacy 2-step callers).
    - Right answers earn flat **`100`** pts (`0` on wrong), but live `score`, `correctAnswers`, right answers, and explanations remain **hidden** until `MATCH_COMPLETED` so nobody gets mid-battle spoilers.
-   - Players **never auto-advance** — each player moves to their own next question (up to `50` questions) only when they click `Next` (`POST /api/battle/rooms/{code}/next`).
+   - Players **never auto-advance** on option click and cannot go back once `Next` locks a question — each player moves at their own pace (up to `50` questions).
    - Meanwhile, one continuous battle timer (`durationSeconds`: `30s`, `1m`, `3m`, `5m`, `10m`, or `30m`) keeps ticking on the server (`matchDeadline`). If time hits `0`, `ScheduledExecutorService` runs `completeMatchByTimeout` to finalize and rank every player immediately (`score DESC`, `totalResponseTimeMs ASC`, `joinedAt ASC`) regardless of whether they finished all questions or got stuck on Question 1 (or if all **connected** players click `Next` past their last question early, the match completes right away!).
 5. **Multiple Tabs & 30s Reconnect Window:** `SessionConnectedEvent` and `SessionDisconnectEvent` keep track of each user's open WebSocket tab IDs (`userActiveSessions`). Only closing a player's **last** open tab starts the `30s` grace timer. *(Full walkthrough + 2-player & 4-player examples in [06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md](06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md).)*
 

@@ -47,7 +47,7 @@ Java uses **Gradle** in the exact same way JavaScript projects use **npm**:
 | `"name"` in `package.json` | [settings.gradle](../backend/settings.gradle) | Sets the project name: `rootProject.name = 'quiz-royale'` |
 | `npm run dev` | `.\gradlew.bat bootRun` | Starts your local server (React on `5173` vs Java on `8080`) |
 | `npm run build` (`tsc -b && vite build`) | `./gradlew bootJar -x test` | Packs code for production (`dist/` folder vs a single runnable `*-SNAPSHOT.jar` file) |
-| `npm test` | `.\gradlew.bat clean test` | Runs all `80` automated backend tests across `16` test files |
+| `npm test` | `.\gradlew.bat clean test` | Runs all `82` automated backend tests across `16` test files |
 
 ### What Every Line in [backend/build.gradle](../backend/build.gradle) (`Lines 1–45`) Installs
 - **Lines `1–5` (`plugins`):** Adds Spring Boot commands (`bootRun`, `bootJar`) and automatically keeps library versions matching so packages don't conflict.
@@ -77,7 +77,7 @@ Java uses **Gradle** in the exact same way JavaScript projects use **npm**:
 
 If you haven't worked much with modern Java, six short Java features cover almost everything inside `backend/`.
 
-### 3.1 Java `record` Types (Used for All 25 Request/Response Shapes)
+### 3.1 Java `record` Types (Used for All 26 Request/Response Shapes)
 In TypeScript you write an `interface` to describe what JSON looks like:
 ```ts
 // frontend/src/types/api.ts
@@ -87,7 +87,7 @@ export interface UserResponse {
 ```
 In older Java, creating one data class like that took 60 lines of private variables, constructors, and `getX()` / `setX()` functions.
 
-A **Java `record`** creates a clean, read-only data container in a few lines. Quiz Royale uses **`25` top-level `record` files** inside `dto/` to receive requests and send answers:
+A **Java `record`** creates a clean, read-only data container in a few lines. Quiz Royale uses **`26` top-level `record` files** inside `dto/` to receive requests and send answers:
 
 ```java
 // Actual file: backend/.../dto/user/UserResponse.java
@@ -315,7 +315,7 @@ com.quizroyale.quiz_royale/
 │   ├── practice/    PracticeController
 │   ├── battle/      BattleController, BattleWebSocketController
 │   └── websocket/   WebSocketPingController
-├── dto/                            # 25 read-only Java record request/response shapes
+├── dto/                            # 26 read-only Java record request/response shapes
 ├── entities/                       # 9 SQL table classes (@Entity)
 ├── repositories/                   # 8 Spring Data JPA SQL query interfaces
 └── services/                       # 7 files: 6 Spring @Service classes + PasswordPolicy helper
@@ -560,15 +560,14 @@ sequenceDiagram
 
     Host->>API: STOMP SEND /app/room/K7M2P9/start
     Note over API: synchronized(lockFor("K7M2P9")) + TransactionTemplate:<br/>snapshot BattleQuestion rows & set IN_PROGRESS + matchDeadline -> scheduleMatchTimeout
-    API-->>Host: /topic/room/K7M2P9 MATCH_STARTED -> Host calls GET /api/battle/rooms/K7M2P9 for Q1
-    API-->>Guest: /topic/room/K7M2P9 MATCH_STARTED -> Guest calls GET /api/battle/rooms/K7M2P9 for Q1
+    API-->>Host: /topic/room/K7M2P9 MATCH_STARTED -> Host calls joinRoom (loads spoiler-free questions[])
+    API-->>Guest: /topic/room/K7M2P9 MATCH_STARTED -> Guest calls joinRoom (loads spoiler-free questions[])
 
-    Host->>API: STOMP SEND /app/room/K7M2P9/answer {"questionNumber":1,"selectedOption":"B"}
-    API-->>Host: /user/queue/battle BattleSubmissionAck (accepted=true, selectedOption="B", no spoilers!)
+    Note over Host: Host toggles options A-D freely locally (0ms, zero auto-lock!)
+    Host->>API: POST /api/battle/rooms/K7M2P9/next {"selectedOption":"B"} (1-click lock Q1 & move UI to preloaded Q2!)
     API-->>Guest: /topic/room/K7M2P9 PROGRESS_UPDATED (Host answered 1/2, live scores masked as 0)
 
-    Host->>API: POST /api/battle/rooms/K7M2P9/next (Self-paced: Host moves to Q2 while Guest can stay on Q1!)
-    Guest->>API: STOMP SEND /app/room/K7M2P9/answer {"questionNumber":1,"selectedOption":"A"}
+    Guest->>API: POST /api/battle/rooms/K7M2P9/next {"selectedOption":"A"} (Self-paced: each player advances on Next!)
     Note over API: When every connected player clicks Next past the last question<br/>(OR continuous matchDeadline runs out), finalizeMatch unlocks scores & review[]
     API-->>Host: /topic/room/K7M2P9 MATCH_COMPLETED (+100 pts/correct + unlocked review[])
     API-->>Guest: /topic/room/K7M2P9 MATCH_COMPLETED (+100 pts/correct + unlocked review[])
@@ -587,7 +586,7 @@ sequenceDiagram
 |---|---|
 | **[01-ARCHITECTURE-AND-FLOW.md](01-ARCHITECTURE-AND-FLOW.md)** | `build.gradle`, `application*.properties`, `SecurityConfig`, `JwtService`, `WebSocketConfig`, `DataInitializer` seeding, CSV upload pipeline, `GlobalExceptionHandler` |
 | **[02-DATABASE-ERD.md](02-DATABASE-ERD.md)** | Visual 9-table ERD, Snapshot Pattern, all 9 JPA entities, all 8 repositories, SQL execution traces |
-| **[03-API-AND-WEBSOCKET-REFERENCE.md](03-API-AND-WEBSOCKET-REFERENCE.md)** | All 8 controllers, real JSON payloads, all 25 DTO records, Battle State Machine, all 7 service files (`6` `@Service` beans + `PasswordPolicy`) |
-| **[04-FRONTEND-AND-REALTIME-GUIDE.md](04-FRONTEND-AND-REALTIME-GUIDE.md)** | TypeScript from zero, React startup, Tailwind v4 dark/light theme, `AuthContext`, `api.ts`, `useBattleSocket.ts`, all 6 pages |
-| **[05-DEPLOYMENT-GUIDE.md](05-DEPLOYMENT-GUIDE.md)** | Local setup, `backend/Dockerfile`, `.dockerignore`, `.env.example`, all 16 test suites (`80` tests), Vercel + Render/Railway + Neon hosting, troubleshooting |
+| **[03-API-AND-WEBSOCKET-REFERENCE.md](03-API-AND-WEBSOCKET-REFERENCE.md)** | All 8 controllers, real JSON payloads, all 26 DTO records, Battle State Machine, all 7 service files (`6` `@Service` beans + `PasswordPolicy`) |
+| **[04-FRONTEND-AND-REALTIME-GUIDE.md](04-FRONTEND-AND-REALTIME-GUIDE.md)** | TypeScript from zero, React startup, Tailwind v4 dark/light theme, `AuthContext`, `api.ts`, `useBattleSocket.ts`, `useQuizControls.ts`, all 6 pages |
+| **[05-DEPLOYMENT-GUIDE.md](05-DEPLOYMENT-GUIDE.md)** | Local setup, `backend/Dockerfile`, `.dockerignore`, `.env.example`, all 16 test suites (`82` tests), Vercel + Render/Railway + Neon hosting, troubleshooting |
 | **[06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md](06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md)** | Step-by-step Practice & Battle WebSocket deep dive, per-room locks, timers, 2-player & 4-player live examples |
