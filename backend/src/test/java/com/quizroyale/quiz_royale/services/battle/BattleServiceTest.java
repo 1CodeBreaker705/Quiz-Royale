@@ -416,7 +416,7 @@ class BattleServiceTest {
         assertThat(aliceP.getAnsweredCount()).isEqualTo(1);
         assertThat(aliceP.getCurrentQuestionIndex()).isEqualTo(1);
         assertThat(response.currentQuestion().questionNumber()).isEqualTo(2);
-        assertThat(response.questions()).hasSize(2);
+        assertThat(response.currentQuestion().alreadyAnswered()).isFalse();
 
         ArgumentCaptor<BattleRoomEvent> eventCaptor = ArgumentCaptor.forClass(BattleRoomEvent.class);
         verify(messagingTemplate).convertAndSend(eq("/topic/room/ABC123"), eventCaptor.capture());

@@ -24,7 +24,6 @@ public record PracticeSessionResponse(
         Instant sessionDeadline,
         Long remainingSeconds,
         PracticeQuestionView currentQuestion,
-        List<PracticeQuestionView> questions,
         List<PracticeQuestionView> review
 ) {
     public static PracticeSessionResponse from(PracticeSession session) {
@@ -39,18 +38,17 @@ public record PracticeSessionResponse(
 
         Long remainingSeconds = (session.getMode() == PracticeMode.TIMED) ? 0L : null;
         PracticeQuestionView currentQuestion = null;
-        List<PracticeQuestionView> questions = List.of();
 
         if (!completed) {
             if (session.getMode() == PracticeMode.TIMED && session.getSessionDeadline() != null) {
                 long msLeft = Duration.between(Instant.now(), session.getSessionDeadline()).toMillis();
                 remainingSeconds = (msLeft <= 0) ? 0L : (long) Math.ceil(msLeft / 1000.0);
             }
-            questions = session.getQuestions().stream()
-                    .map(q -> PracticeQuestionView.from(q, false))
-                    .toList();
-            if (session.getCurrentQuestionIndex() < questions.size()) {
-                currentQuestion = questions.get(session.getCurrentQuestionIndex());
+            if (session.getCurrentQuestionIndex() < session.getQuestions().size()) {
+                currentQuestion = PracticeQuestionView.from(
+                        session.getQuestions().get(session.getCurrentQuestionIndex()),
+                        false
+                );
             }
         }
 
@@ -75,7 +73,6 @@ public record PracticeSessionResponse(
                 session.getSessionDeadline(),
                 remainingSeconds,
                 currentQuestion,
-                questions,
                 review
         );
     }

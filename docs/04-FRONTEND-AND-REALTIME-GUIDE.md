@@ -267,7 +267,7 @@ Quiz Royale uses real React/STOMP labels everywhere:
 
 #### 10. Dynamic Property Lookups (`keyof`), `as`, and `!`
 
-Look at `PracticePage.tsx` line 689:
+Look at `PracticePage.tsx` line 611:
 
 ```ts
 {OPTIONS.map((opt) => {
@@ -283,7 +283,7 @@ And `!` after a variable tells TypeScript *"I already checked — this is not `n
 // main.tsx line 6: index.html always has <div id="root"></div>
 createRoot(document.getElementById('root')!).render(...);
 
-// BattleRoomPage.tsx line 318: inside `if (!room || room.status !== 'IN_PROGRESS' || !room.matchDeadline) return;`
+// BattleRoomPage.tsx line 277: inside `if (!room || room.status !== 'IN_PROGRESS' || !room.matchDeadline) return;`
 const diff = new Date(room.matchDeadline!).getTime() - Date.now();
 ```
 
@@ -401,15 +401,15 @@ What happens when any page opens:
 
 ## Part 4 — API Types, HTTP Fetch Helper & Live WebSocket Hook
 
-### Shared Data Types ([types/api.ts](../frontend/src/types/api.ts#L1-L244))
+### Shared Data Types ([types/api.ts](../frontend/src/types/api.ts#L1-L242))
 
 | Group | Types & Interfaces | Security & Design Note |
 |---|---|---|
 | **Fixed Enums** | `UserRole`, `OptionChoice`, `Category` (9 subjects incl. `OOPS`), `Difficulty`, `PracticeMode` | Matches Java enums word-for-word (`Question.Category`, `Question.Difficulty`, etc.) |
 | **Auth** | `UserResponse`, `AuthResponse`, `ApiErrorBody` | `errors?: Record<string, string>` carries per-input error messages from `GlobalExceptionHandler` |
 | **Question Bank** | `CategorySummaryResponse`, `QuestionResponse`, `QuestionRequest`, `CsvImportResponse`, `RowIssue` | `QuestionResponse` (which includes `correctOption` & `explanation`) is used strictly in `/admin` |
-| **Practice** | `PracticeQuestionView`, `PracticeSessionResponse`, `PracticeAnswerFeedbackResponse`, `CategoryStatsResponse` | `questions[]` preloads spoiler-free prompts cleanly; `score = 0`, `review = []`, and `correctOption`/`explanation`/`correct` stay `null` until `status === 'COMPLETED'` |
-| **Battle** | `BattleLeaderboardEntry`, `BattleQuestionView`, `BattleQuestionReviewView`, `BattleRoomStateResponse`, `BattleRoomEvent`, `BattleSubmissionAck`, `BattleEventType` | `BattleQuestionView` items in `currentQuestion` & preloaded `questions[]` omit answers; `BattleQuestionReviewView` (`room.review[]`) unlocks right answers, explanations, and scores only once `status === 'COMPLETED'` |
+| **Practice** | `PracticeQuestionView`, `PracticeSessionResponse`, `PracticeAnswerFeedbackResponse`, `CategoryStatsResponse` | `score = 0`, `review = []`, and `correctOption`/`explanation`/`correct` stay `null` until `status === 'COMPLETED'` |
+| **Battle** | `BattleLeaderboardEntry`, `BattleQuestionView`, `BattleQuestionReviewView`, `BattleRoomStateResponse`, `BattleRoomEvent`, `BattleSubmissionAck`, `BattleEventType` | `BattleQuestionView` in `currentQuestion` omits answers; `BattleQuestionReviewView` (`room.review[]`) unlocks right answers, explanations, and scores only once `status === 'COMPLETED'` |
 | **Diagnostics** | `PingResponse` | `{ username, reply, timestamp }` for `/socket-test` |
 
 ### HTTP Fetch Helper ([services/api.ts](../frontend/src/services/api.ts#L1-L167))
@@ -438,13 +438,12 @@ What `apiFetch<T>()` handles automatically on every HTTP call:
    - `sendReady(ready)` -> `/app/room/${roomCode}/ready`
    - `sendStart()` -> `/app/room/${roomCode}/start`
    - `sendAnswer(questionNumber, selectedOption)` -> `/app/room/${roomCode}/answer` *(kept for legacy 2-step WebSocket callers; `BattleRoomPage` now uses `battleApi.nextQuestion(code, selectedOption)` over `POST /next` so option clicks never auto-lock!)*
-
-### Shared Quiz Hotkeys & Background Save Queue ([services/useQuizControls.ts](../frontend/src/services/useQuizControls.ts#L1-L100))
-
-Both `PracticePage` and `BattleRoomPage` share two small React hooks from `useQuizControls.ts`:
-1. **`useQuizHotkeys` (`Lines 8–43`):** Listens to `window` `keydown` (`A–D` / `1–4` to select an option locally, `Enter` to trigger `Next Question` / `Finish`) while skipping inputs/textareas and browser modifier combos (`Ctrl`/`Meta`/`Alt`).
-2. **`useSerializedStepQueue` (`Lines 49–100`):** Chains per-question REST calls (`POST /next`) in a strict FIFO `Promise` queue (`queueRef`) guarded by a generation counter (`generationRef`) and `pendingCountRef`. Non-final `Next Question` clicks update React UI instantaneously (`0ms` wait on preloaded `questions[]`) while server persistence runs sequentially in the background; finishing awaits `awaitQueue()`, and any failure bumps `generationRef` cleanly before resyncing from the server.
    - `simulateDrop()` -> runs `client.forceDisconnect()` so you can test the yellow reconnect banner and automatic 30s recovery right in the UI!
+
+### Shared Quiz Hotkeys ([services/useQuizControls.ts](../frontend/src/services/useQuizControls.ts#L1-L43))
+
+Both `PracticePage` and `BattleRoomPage` reuse `useQuizHotkeys` (`Lines 8–43`):
+- Listens to `window` `keydown` (`A–D` / `1–4` to toggle your local option freely, `Enter` to click **`Next Question`** / **`Finish`** when enabled) while skipping inputs/textareas and browser modifier combos (`Ctrl`/`Meta`/`Alt`).
 
 ---
 
@@ -462,35 +461,35 @@ Both `PracticePage` and `BattleRoomPage` share two small React hooks from `useQu
 - **Create Room Builder (`handleCreateBattle`, `Lines 48–54, 89–107, 178–268`):** Defaults `battleCategory = 'DSA'` (sending `null` when `"Mixed (All Subjects)"` `''` is picked), `battleDifficulty = ''` (`null` for Mixed), `QUESTION_COUNT_OPTIONS` (`5, 10, 15, 20, 25, 30, 40, 50`), `BATTLE_DURATION_OPTIONS` (`30s`, `1m`, `3m`, `5m`, `10m`, `30m`, defaulting `180s`), and `maxPlayers` (`2, 4, 6, 8`, defaulting `4`).
 - **Open Lobbies & Rules Rail (`Lines 272–359`):** Shows all `WAITING` rooms plus any `IN_PROGRESS` room the caller already belongs to; renders `Rejoin` if `isMine` is true (`participants.some(p => p.username === user?.username)`) or `Join` otherwise, alongside summary cards for `+100` scoring, tie-breakers, and the `30s` reconnect grace window.
 
-### 3. Solo Practice & Subject Stats — [PracticePage.tsx](../frontend/src/pages/PracticePage.tsx#L1-L736)
+### 3. Solo Practice & Subject Stats — [PracticePage.tsx](../frontend/src/pages/PracticePage.tsx#L1-L658)
 One page renders `4` states depending on `loading`, URL `:sessionId`, and `session.status`:
-1. **Practice Launcher & 9-Subject Mastery Hub (`Lines 219–423`, when `!sessionId`):**
-   - Loads `questionApi.getCategories()` + `practiceApi.getStats()`, indexing player stats by category in `useMemo` (`statsMap`, `Lines 79–83`).
+1. **Practice Launcher & 9-Subject Mastery Hub (`Lines 223–430`, when `!sessionId`):**
+   - Loads `questionApi.getCategories()` + `practiceApi.getStats()`, indexing player stats by category in `useMemo` (`statsMap`).
    - Left launcher configures `category` (`''` -> `null`), `difficulty`, `mode` (`TIMED` | `UNTIMED`), `questionCount` (`3` to `50`), and `durationSeconds` (`30s`..`30m`, disabled when `UNTIMED`).
    - Right grid renders all `9` CS subject cards with `E` / `M` / `H` badges, practiced count, gradient accuracy bar, and one-click **`Quick Drill (5Q)`** (`Math.min(5, cat.totalQuestions)`).
-2. **Invalid Session Guard (`Lines 287–300`):** If `/practice/999` errors or returns nothing, renders an alert plus `Back to Practice Hub`.
-3. **Active Session (`Lines 135–257, 638–735`, `status === 'IN_PROGRESS'`):**
-   - **Continuous `250ms` Deadline Clock (`Lines 135–162`):** Computes `Math.max(0, Math.ceil((new Date(sessionDeadline).getTime() - Date.now()) / 1000))` every `250ms`, turns badge/bar red at `<= 10s`, awaits any pending background save, and triggers a `getSession` fetch (`350ms` timeout) at `<= 0` so timed-out sessions auto-finalize cleanly.
-   - **Zero-Spoiler Instant `Next` Flow & Hotkeys (`Lines 164–257, 689–735`):** Selecting an option (`A–D` / `1–4` via `useQuizHotkeys`) toggles local `selected` state only (`0ms`, zero auto-lock, zero early reveal). Clicking **`Next Question`** (or `Enter`) locks that pick locally, steps immediately onto preloaded `questionPool` (`session.questions[]`), and queues `POST /api/practice/{id}/next` (`{ selectedOption }`) via `useSerializedStepQueue` (only **`Finish & View Review`** waits for `"Finishing..."` before revealing final score and `review[]`; errors re-sync cleanly from `getSession`).
-4. **Completed Review (`Lines 509–635`, `status === 'COMPLETED'`):**
+2. **Invalid Session Guard (`Lines 209–221`):** If `/practice/999` errors or returns nothing, renders an alert plus `Back to Practice Hub`.
+3. **Active Session (`Lines 115–179, 558–657`, `status === 'IN_PROGRESS'`):**
+   - **Continuous `250ms` Deadline Clock (`Lines 115–143`):** Computes `Math.max(0, Math.ceil((new Date(sessionDeadline).getTime() - Date.now()) / 1000))` every `250ms`, turns badge/bar red at `<= 10s`, and triggers a `getSession` fetch (`350ms` timeout) at `<= 0` so timed-out sessions auto-finalize cleanly.
+   - **Zero-Spoiler 1-Step `Next` Flow & Hotkeys (`Lines 145–179, 605–656`):** Selecting an option (`A–D` / `1–4` via `useQuizHotkeys`) toggles local `selected` state only (`0ms`, zero auto-lock, zero early reveal). Clicking **`Next Question`** (or `Enter`) calls `handleNext()` (`POST /api/practice/{id}/next` `{ selectedOption }`) once to lock that pick, update stats, and load the next `currentQuestion` (or completed `review[]`).
+4. **Completed Review (`Line 435`+, `status === 'COMPLETED'`):**
    - `getScoreBadgeClasses()` tones Final Score emerald (`>=75%`), purple (`>=40%`), amber (`>0`), or red (`0`).
    - Renders every question with **`Correct (+1)`**, **`Incorrect (+0)`**, or **`Unanswered (Time Expired)`**, color-coded `Correct` / `Your Pick` option rows, and full **`Explanation:`** callouts.
 
 > Full request-by-request Practice trace in [06 — Real-Time Practice & Multiplayer Battle Deep Dive](06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md).
 
-### 4. Live Battle Room — [BattleRoomPage.tsx](../frontend/src/pages/BattleRoomPage.tsx#L1-L1099)
+### 4. Live Battle Room — [BattleRoomPage.tsx](../frontend/src/pages/BattleRoomPage.tsx#L1-L984)
 - **Visual Identity & Rank Helpers (`Lines 43–146`):**
   - `getUserTheme(username)` hashes the player's username (`hash = (hash * 31 + charCode) >>> 0`) into `USER_THEMES` (`6` light/dark-safe color palettes) so every player gets a consistent colored dot, chip, and highlight border across podium, table, and roster.
   - `renderRankIcon(rank)` renders `Crown` (`1st`), `Medal` (`2nd`), and `Award` (`3rd`) **strictly on top-3 ranks** (never `host` or `4th+`); `formatOrdinal` handles `11th–13th` plus `1st`/`2nd`/`3rd`/`Nth`.
-  - `getPodiumCardClasses(rank)` and `podiumEntries` (`Lines 138, 551, 824`) switch conditionally between a **2-column podium (`1st` & `2nd` only)** for 2-player rooms and a **3-card podium (`1st`–`3rd`)** + full table for `>= 3` players.
-- **State Sync, STOMP + REST Architecture & Event Isolation (`Lines 173–523`):**
-  - Initial `loadRoom` (`Lines 225–240`) fetches `GET /api/battle/rooms/{code}`. `socketEnabled` stays active only while the viewer is a participant in `WAITING` or `IN_PROGRESS` (`Lines 246–249`).
-  - `handleRoomEvent` (`Lines 250–291`) logs events (`eventsLog`, max 20), updates `leaderboard`, and merges `ev.room` **without overwriting** your preloaded `questions[]`, active `currentQuestion`, `viewerFinished`, `review`, or locally toggled unsent `selectedOption` (`hasPending()`) during broadcasts (`Lines 259–278` — because broadcasts come from `viewerUserId = null`). On `MATCH_STARTED`, calls `joinRoom` to load spoiler-free `questions[]` + Question #1; on `MATCH_COMPLETED`, awaits queued steps and calls `getRoom` for full unlocked scores and `review[]`.
-  - Whenever `wsStatus === 'connected'` fires (`Lines 308–315`, incl. auto-reconnect), awaits queued local saves and calls `battleApi.joinRoom` via `syncFromState` (`Lines 181–223`) to catch up on any missed messages cleanly without clobbering active unsent picks.
-  - Continuous `250ms` battle clock (`Lines 317–336`) counts down `room.matchDeadline` and waits `-800ms` before falling back to `getRoom` (after awaiting queued steps) if `MATCH_COMPLETED` broadcast was delayed.
-  - `handleToggleReady` (`Lines 355–366`) and `handleStartMatch` (`Lines 368–380`) attempt STOMP first (`sendReady` / `sendStart`) and automatically fall back to REST `/ready` / `/start` if WebSocket is offline/reconnecting.
-  - **Local Toggling + 1-Step `Next` (`handleOptionSelect`, `Lines 412–429`; `handleNextClick`, `Lines 431–505`; `useQuizHotkeys`, `Lines 514–523`):** Selecting `A–D` / `1–4` sets local `selectedOption` immediately (`0ms`, zero auto-lock, zero STOMP emit) so players can change options freely. Clicking **`Next Question`** / **`Finish Battle`** (or pressing `Enter`) locks that question locally, advances at `0ms` onto preloaded `activePool[displayIndex + 1]`, and sends `battleApi.nextQuestion(normalizedCode, choiceToSend)` (`POST /next` `{ selectedOption }`) sequentially via `useSerializedStepQueue` (`Finish Battle` awaits queued saves before loading standings + `review[]`).
-  - Also includes `copyCode` (`navigator.clipboard`, `Lines 525–529`) and **`Test Drop & Reconnect`** (`simulateDrop()`, `Line 607`) for live testing of the `30s` reconnect flow.
+  - `getPodiumCardClasses(rank)` and `podiumEntries` (`Lines 138, 436, 709`) switch conditionally between a **2-column podium (`1st` & `2nd` only)** for 2-player rooms and a **3-card podium (`1st`–`3rd`)** + full table for `>= 3` players.
+- **State Sync, STOMP + REST Architecture & Event Isolation (`Lines 165–413`):**
+  - Initial `loadRoom` (`Lines 192–205`) fetches `GET /api/battle/rooms/{code}`. `socketEnabled` stays active only while the viewer is a participant in `WAITING` or `IN_PROGRESS` (`Lines 211–213`).
+  - `handleRoomEvent` (`Lines 215–254`) logs events (`eventsLog`, max 20), updates `leaderboard`, and merges `ev.room` **without overwriting** your active `currentQuestion`, `viewerFinished`, or `review` during broadcasts (`Lines 223–235` — because broadcasts come from `viewerUserId = null`). On `MATCH_STARTED`, calls `joinRoom` for Question #1; on `MATCH_COMPLETED`, calls `getRoom` for full unlocked scores and `review[]`.
+  - Whenever `wsStatus === 'connected'` fires (`Lines 270–274`, incl. auto-reconnect), calls `battleApi.joinRoom` via `syncFromState` (`Lines 173–190`) to catch up cleanly without wiping any locally toggled unsent `selectedOption` on the same question.
+  - Continuous `250ms` battle clock (`Lines 276–292`) counts down `room.matchDeadline` and waits `-800ms` before falling back to `getRoom` if `MATCH_COMPLETED` broadcast was delayed.
+  - `handleToggleReady` (`Lines 311–322`) and `handleStartMatch` (`Lines 324–336`) attempt STOMP first (`sendReady` / `sendStart`) and automatically fall back to REST `/ready` / `/start` if WebSocket is offline/reconnecting.
+  - **Local Toggling + 1-Step `Next` (`handleOptionSelect`, `Lines 361–378`; `handleNextClick`, `Lines 380–394`; `useQuizHotkeys`, `Lines 396–408`):** Selecting `A–D` / `1–4` sets local `selectedOption` immediately (`0ms`, zero auto-lock, zero STOMP emit) so players can switch choices freely. Clicking **`Next Question`** / **`Finish Battle`** (or pressing `Enter`) sends `battleApi.nextQuestion(normalizedCode, choiceToSend)` (`POST /next` `{ selectedOption }`) once to lock that choice and return the caller's next `currentQuestion` (or unlocked standings + `review[]`).
+  - Also includes `copyCode` (`navigator.clipboard`, `Lines 410–413`) and **`Test Drop & Reconnect`** (`simulateDrop()`, `Line 492`) for live testing of the `30s` reconnect flow.
 
 ### 5. Admin Question Bank — [AdminPage.tsx](../frontend/src/pages/AdminPage.tsx#L1-L480)
 - **Server + Client Hybrid Filtering (`Lines 69–98, 259–291`):** Changing `filterCategory` or `filterDifficulty` re-queries `/api/admin/questions`; typing in the search bar filters `questions` instantaneously in memory via `useMemo` across `questionText`, `explanation`, and `categoryDisplayName`.
@@ -502,11 +501,11 @@ One page renders `4` states depending on `loading`, URL `:sessionId`, and `sessi
 - Creates its own lightweight `@stomp/stompjs` `Client` pointed at `buildWsUrl()` with JWT `CONNECT`, subscribes to `/topic/pong` and `/user/queue/reply`, disables buttons until `connected === true`, displays STOMP broker errors if rejected, and logs timestamped frame replies live (`Date.now() + Math.random()` unique keys).
 
 ### Helpful Small UI Details Across the Pages
-- **Preventing duplicate React keys (`Date.now() + Math.random()`):** In [BattleRoomPage.tsx](../frontend/src/pages/BattleRoomPage.tsx#L174,L252) and [SocketTestPage.tsx](../frontend/src/pages/SocketTestPage.tsx#L35,L42), events can arrive in the same millisecond, so adding `Math.random()` prevents duplicate React `key` warnings.
-- **Two-way answer highlight in Battles ([BattleRoomPage.tsx#L748](../frontend/src/pages/BattleRoomPage.tsx#L748)):** Checks `(displayedQuestion.selectedOption ?? selectedOption) === opt` — lets players freely toggle local `selectedOption` without auto-locking until **`Next Question`**, AND still restores already-locked server choices after a page refresh or reconnect.
-- **Automatic REST fallback ([BattleRoomPage.tsx#L355-L380](../frontend/src/pages/BattleRoomPage.tsx#L355-L380)):** Clicking Ready or Start tries STOMP first, and automatically falls back to REST `/ready` / `/start` if WebSocket happens to be reconnecting.
+- **Preventing duplicate React keys (`Date.now() + Math.random()`):** In [BattleRoomPage.tsx](../frontend/src/pages/BattleRoomPage.tsx#L166,L217) and [SocketTestPage.tsx](../frontend/src/pages/SocketTestPage.tsx#L35,L42), events can arrive in the same millisecond, so adding `Math.random()` prevents duplicate React `key` warnings.
+- **Two-way answer highlight in Battles ([BattleRoomPage.tsx#L633](../frontend/src/pages/BattleRoomPage.tsx#L633)):** Checks `(room.currentQuestion!.selectedOption ?? selectedOption) === opt` — lets players freely toggle local `selectedOption` without auto-locking until **`Next Question`**, AND still restores already-locked server choices after a page refresh or reconnect.
+- **Automatic REST fallback ([BattleRoomPage.tsx#L311-L336](../frontend/src/pages/BattleRoomPage.tsx#L311-L336)):** Clicking Ready or Start tries STOMP first, and automatically falls back to REST `/ready` / `/start` if WebSocket happens to be reconnecting.
 - **No jumping countdown numbers (`tabular-nums`):** Countdown clocks (`03:00` / `19s`) and ms timings use CSS `tabular-nums` so every digit keeps equal width and stops timers from shaking sideways.
-- **Clean `/practice/:sessionId` routing ([PracticePage.tsx#L287-L300](../frontend/src/pages/PracticePage.tsx#L287-L300)):** `useParams` reads `:sessionId`, turns it into `Number(sessionId)` to load `/api/practice/{id}`, and shows a clean error card if an unknown session ID is typed in the address bar.
+- **Clean `/practice/:sessionId` routing ([PracticePage.tsx#L209-L221](../frontend/src/pages/PracticePage.tsx#L209-L221)):** `useParams` reads `:sessionId`, turns it into `Number(sessionId)` to load `/api/practice/{id}`, and shows a clean error card if an unknown session ID is typed in the address bar.
 
 ---
 

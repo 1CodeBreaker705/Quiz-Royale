@@ -1069,7 +1069,6 @@ public class BattleService {
         List<BattleLeaderboardEntry> leaderboard = buildLeaderboardFromSorted(sorted, room.getQuestionCount(), !inProgress);
 
         BattleQuestionView currentQuestionView = null;
-        List<BattleQuestionView> questions = List.of();
         boolean viewerFinished = false;
         List<BattleQuestionReviewView> review = List.of();
 
@@ -1082,24 +1081,17 @@ public class BattleService {
             if (viewer != null) {
                 viewerFinished = viewer.isFinished();
                 if (!viewerFinished && viewer.getCurrentQuestionIndex() < room.getQuestions().size()) {
-                    Map<Long, BattleAnswer> answersByQuestionId = answerRepository
-                            .findByBattleQuestionRoomIdAndUserId(room.getId(), viewerUserId)
-                            .stream()
-                            .collect(Collectors.toMap(a -> a.getBattleQuestion().getId(), Function.identity()));
+                    BattleQuestion activeQuestion = room.getQuestions().get(viewer.getCurrentQuestionIndex());
+                    BattleAnswer existing = answerRepository
+                            .findByBattleQuestionIdAndUserId(activeQuestion.getId(), viewerUserId)
+                            .orElse(null);
 
-                    questions = room.getQuestions().stream()
-                            .map(q -> {
-                                BattleAnswer ans = answersByQuestionId.get(q.getId());
-                                return BattleQuestionView.from(
-                                        q,
-                                        room.getQuestionCount(),
-                                        ans != null,
-                                        ans != null ? ans.getSelectedOption().name() : null
-                                );
-                            })
-                            .toList();
-
-                    currentQuestionView = questions.get(viewer.getCurrentQuestionIndex());
+                    currentQuestionView = BattleQuestionView.from(
+                            activeQuestion,
+                            room.getQuestionCount(),
+                            existing != null,
+                            existing != null ? existing.getSelectedOption().name() : null
+                    );
                 }
             }
         } else if (completed && !room.getQuestions().isEmpty() && viewerUserId != null) {
@@ -1136,7 +1128,6 @@ public class BattleService {
                 remainingSeconds,
                 leaderboard,
                 currentQuestionView,
-                questions,
                 viewerFinished,
                 review,
                 winnerUsername,

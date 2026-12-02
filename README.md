@@ -34,7 +34,7 @@ Quiz Royale/
 │   │   ├── components/          # Navbar, ToastBanner
 │   │   ├── context/             # AuthContext, ThemeContext (Light & Dark)
 │   │   ├── pages/               # AuthPage, DashboardPage, PracticePage, BattleRoomPage, AdminPage, SocketTestPage
-│   │   ├── services/            # REST client, STOMP WebSocket hook & quiz control/queue hooks
+│   │   ├── services/            # REST client, STOMP WebSocket hook & shared quiz hotkey hook
 │   │   ├── styles/              # Tailwind CSS v4 entry & base theme variant
 │   │   └── types/               # TypeScript DTO interfaces
 │   ├── vercel.json              # Vercel SPA route fallback (production frontend hosting)

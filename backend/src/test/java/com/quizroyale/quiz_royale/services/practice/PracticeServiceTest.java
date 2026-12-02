@@ -89,12 +89,6 @@ class PracticeServiceTest {
         assertThat(response.currentQuestion().correctOption()).isNull();
         assertThat(response.currentQuestion().explanation()).isNull();
         assertThat(response.currentQuestion().correct()).isNull();
-        assertThat(response.questions()).hasSize(2);
-        assertThat(response.questions()).allSatisfy(q -> {
-            assertThat(q.correctOption()).isNull();
-            assertThat(q.explanation()).isNull();
-            assertThat(q.correct()).isNull();
-        });
     }
 
     @Test
@@ -171,7 +165,6 @@ class PracticeServiceTest {
         );
         assertThat(completed.status()).isEqualTo(PracticeStatus.COMPLETED.name());
         assertThat(completed.currentQuestion()).isNull();
-        assertThat(completed.questions()).isEmpty();
         assertThat(completed.score()).isEqualTo(1);
         assertThat(completed.accuracyPercentage()).isEqualTo(50.0);
         assertThat(completed.review()).hasSize(2);

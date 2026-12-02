@@ -560,11 +560,11 @@ sequenceDiagram
 
     Host->>API: STOMP SEND /app/room/K7M2P9/start
     Note over API: synchronized(lockFor("K7M2P9")) + TransactionTemplate:<br/>snapshot BattleQuestion rows & set IN_PROGRESS + matchDeadline -> scheduleMatchTimeout
-    API-->>Host: /topic/room/K7M2P9 MATCH_STARTED -> Host calls joinRoom (loads spoiler-free questions[])
-    API-->>Guest: /topic/room/K7M2P9 MATCH_STARTED -> Guest calls joinRoom (loads spoiler-free questions[])
+    API-->>Host: /topic/room/K7M2P9 MATCH_STARTED -> Host calls joinRoom (loads Q1)
+    API-->>Guest: /topic/room/K7M2P9 MATCH_STARTED -> Guest calls joinRoom (loads Q1)
 
     Note over Host: Host toggles options A-D freely locally (0ms, zero auto-lock!)
-    Host->>API: POST /api/battle/rooms/K7M2P9/next {"selectedOption":"B"} (1-click lock Q1 & move UI to preloaded Q2!)
+    Host->>API: POST /api/battle/rooms/K7M2P9/next {"selectedOption":"B"} (1-click lock Q1 & receive Q2!)
     API-->>Guest: /topic/room/K7M2P9 PROGRESS_UPDATED (Host answered 1/2, live scores masked as 0)
 
     Guest->>API: POST /api/battle/rooms/K7M2P9/next {"selectedOption":"A"} (Self-paced: each player advances on Next!)
