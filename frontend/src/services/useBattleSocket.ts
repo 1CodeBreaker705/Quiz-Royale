@@ -160,15 +160,18 @@ export function useBattleSocket({
     [roomCode]
   );
 
-  const sendStart = useCallback(() => {
-    const client = clientRef.current;
-    if (!client?.connected || !roomCode) return false;
-    client.publish({
-      destination: `/app/room/${roomCode}/start`,
-      body: '{}',
-    });
-    return true;
-  }, [roomCode]);
+  const sendStart = useCallback(
+    (excludeQuestionIds?: number[]) => {
+      const client = clientRef.current;
+      if (!client?.connected || !roomCode) return false;
+      client.publish({
+        destination: `/app/room/${roomCode}/start`,
+        body: JSON.stringify(excludeQuestionIds?.length ? { excludeQuestionIds } : {}),
+      });
+      return true;
+    },
+    [roomCode]
+  );
 
   const sendAnswer = useCallback(
     (questionNumber: number, selectedOption: OptionChoice) => {

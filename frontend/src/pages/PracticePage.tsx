@@ -2,7 +2,9 @@ import { ArrowLeft, ArrowRight, BookOpen, CheckCircle2, Clock, Layers, Play, Rot
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ui } from '../components/ui';
+import { useAuth } from '../context/AuthContext';
 import { ApiError, practiceApi, questionApi } from '../services/api';
+import { getSeenQuestionIds, recordSeenQuestionIds } from '../services/seenQuestions';
 import { useQuizHotkeys, useSerializedStepQueue } from '../services/useQuizControls';
 import type {
   Category,
@@ -48,6 +50,7 @@ function getScoreBadgeClasses(score: number, totalQuestions: number): string {
 export function PracticePage() {
   const { sessionId } = useParams<{ sessionId?: string }>();
   const navigate = useNavigate();
+  const { user } = useAuth();
 
   const [categories, setCategories] = useState<CategorySummaryResponse[]>([]);
   const [stats, setStats] = useState<CategoryStatsResponse[]>([]);
@@ -98,8 +101,17 @@ export function PracticePage() {
       if (res.remainingSeconds != null) {
         setRemainingSec(res.remainingSeconds);
       }
+      if (res.status === 'IN_PROGRESS' && res.questions && res.questions.length > 0) {
+        recordSeenQuestionIds(
+          user?.id,
+          res.category,
+          res.difficulty,
+          res.questions.map((q) => q.questionId),
+          `p:${res.sessionId}`
+        );
+      }
     },
-    [resetQueue]
+    [resetQueue, user?.id]
   );
 
   const loadSession = useCallback(
@@ -260,13 +272,17 @@ export function PracticePage() {
     setBusy(true);
     setError(null);
     const chosenCat = overrideCat !== undefined ? overrideCat : category;
+    const effectiveCategory = chosenCat === '' ? null : chosenCat;
+    const effectiveDifficulty = overrideCat !== undefined ? null : (difficulty === '' ? null : difficulty);
+    const excludeQuestionIds = getSeenQuestionIds(user?.id, effectiveCategory, effectiveDifficulty);
     try {
       const created = await practiceApi.start({
-        category: chosenCat === '' ? null : chosenCat,
-        difficulty: difficulty === '' ? null : difficulty,
+        category: effectiveCategory,
+        difficulty: effectiveDifficulty,
         questionCount: overrideCount ?? questionCount,
         mode,
         durationSeconds: mode === 'TIMED' ? durationSeconds : null,
+        excludeQuestionIds: excludeQuestionIds.length > 0 ? excludeQuestionIds : undefined,
       });
       navigate(`/practice/${created.sessionId}`);
     } catch (err) {

@@ -30,6 +30,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -42,6 +43,7 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -64,6 +66,8 @@ public class BattleService {
     private static final String ROOM_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private static final int POINTS_PER_CORRECT = 100;
     private static final int LOCK_STRIPES = 256;
+    private static final Duration FINISHED_ROOM_TTL = Duration.ofMinutes(30);
+    private static final Duration WAITING_ROOM_TTL = Duration.ofMinutes(120);
 
     private final BattleRoomRepository roomRepository;
     private final BattleParticipantRepository participantRepository;
@@ -282,6 +286,14 @@ public class BattleService {
                 cancelDisconnectTimer(code, user.getUsername());
 
                 if (room.getStatus() == RoomStatus.COMPLETED || room.getStatus() == RoomStatus.CANCELLED) {
+                    participant.setConnected(false);
+                    participant.setDisconnectedAt(Instant.now());
+                    boolean anyConnected = room.getParticipants().stream().anyMatch(BattleParticipant::isConnected);
+                    if (!anyConnected) {
+                        deleteRooms(List.of(room));
+                        return false;
+                    }
+                    roomRepository.save(room);
                     return false;
                 }
 
@@ -381,6 +393,14 @@ public class BattleService {
     // ── MATCH START, PER-PLAYER SUBMIT & MANUAL NEXT ADVANCEMENT ────────────
 
     public BattleRoomStateResponse startMatch(String username, String rawRoomCode) {
+        return startMatch(username, rawRoomCode, null);
+    }
+
+    public BattleRoomStateResponse startMatch(
+            String username,
+            String rawRoomCode,
+            Collection<Long> excludeQuestionIds
+    ) {
         String code = normalizeCode(rawRoomCode);
         Object lock = lockFor(code);
         List<BattleRoomEvent> outboundEvents = new ArrayList<>();
@@ -416,16 +436,10 @@ public class BattleService {
                     );
                 }
 
-                Set<Long> participantIds = room.getParticipants().stream()
-                        .map(p -> p.getUser().getId())
-                        .collect(Collectors.toSet());
-                Map<Long, Instant> lastSeen = participantIds.isEmpty()
-                        ? Map.of()
-                        : QuestionService.toLastSeenMap(battleQuestionRepository.findSeenQuestionTimestampsByParticipantIds(participantIds));
-                List<Question> selected = QuestionService.selectQuestionsPrioritizingUnseen(
+                List<Question> selected = QuestionService.selectQuestionsWithExclusions(
                         pool,
                         room.getQuestionCount(),
-                        lastSeen
+                        excludeQuestionIds
                 );
 
                 Instant now = Instant.now();
@@ -972,6 +986,108 @@ public class BattleService {
             cancelRoomTimer(code);
         }
         publishEvents(outboundEvents);
+    }
+
+    public void handleUserLogout(User user) {
+        if (user == null || user.getId() == null) {
+            return;
+        }
+        List<BattleRoom> finishedRooms = transactionTemplate.execute(status ->
+                roomRepository.findRoomsByParticipantUserIdAndStatusIn(
+                        user.getId(),
+                        List.of(RoomStatus.COMPLETED, RoomStatus.CANCELLED)
+                )
+        );
+        if (finishedRooms == null || finishedRooms.isEmpty()) {
+            return;
+        }
+        for (BattleRoom candidate : finishedRooms) {
+            String code = candidate.getRoomCode();
+            synchronized (lockFor(code)) {
+                transactionTemplate.executeWithoutResult(status -> {
+                    BattleRoom room = roomRepository.findByRoomCode(code).orElse(null);
+                    if (room == null
+                            || (room.getStatus() != RoomStatus.COMPLETED && room.getStatus() != RoomStatus.CANCELLED)) {
+                        return;
+                    }
+                    room.getParticipants().stream()
+                            .filter(p -> p.getUser().getId().equals(user.getId()))
+                            .findFirst()
+                            .ifPresent(p -> {
+                                p.setConnected(false);
+                                p.setDisconnectedAt(Instant.now());
+                            });
+                    boolean anyConnected = room.getParticipants().stream().anyMatch(BattleParticipant::isConnected);
+                    if (!anyConnected) {
+                        deleteRooms(List.of(room));
+                    } else {
+                        roomRepository.save(room);
+                    }
+                });
+            }
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${app.cleanup.interval-ms:900000}")
+    public void cleanupStaleBattleRooms() {
+        cleanupStaleRooms(Instant.now());
+    }
+
+    int cleanupStaleRooms(Instant now) {
+        Instant finishedCutoff = now.minus(FINISHED_ROOM_TTL);
+        Instant waitingCutoff = now.minus(WAITING_ROOM_TTL);
+        List<BattleRoom> candidates = transactionTemplate.execute(status ->
+                roomRepository.findStaleRooms(
+                        List.of(RoomStatus.COMPLETED, RoomStatus.CANCELLED),
+                        finishedCutoff,
+                        RoomStatus.WAITING,
+                        waitingCutoff,
+                        RoomStatus.IN_PROGRESS
+                )
+        );
+        if (candidates == null || candidates.isEmpty()) {
+            return 0;
+        }
+        int deleted = 0;
+        for (BattleRoom candidate : candidates) {
+            String code = candidate.getRoomCode();
+            synchronized (lockFor(code)) {
+                Boolean removed = transactionTemplate.execute(status -> {
+                    BattleRoom room = roomRepository.findByRoomCode(code).orElse(null);
+                    if (room == null) {
+                        return false;
+                    }
+                    deleteRooms(List.of(room));
+                    return true;
+                });
+                if (Boolean.TRUE.equals(removed)) {
+                    deleted++;
+                }
+            }
+        }
+        return deleted;
+    }
+
+    private void deleteRooms(Collection<BattleRoom> rooms) {
+        if (rooms == null || rooms.isEmpty()) {
+            return;
+        }
+        List<Long> roomIds = new ArrayList<>();
+        for (BattleRoom room : rooms) {
+            cancelRoomTimer(room.getRoomCode());
+            for (BattleParticipant p : room.getParticipants()) {
+                if (p.getUser() != null) {
+                    cancelDisconnectTimer(room.getRoomCode(), p.getUser().getUsername());
+                }
+            }
+            if (room.getId() != null) {
+                roomIds.add(room.getId());
+            }
+        }
+        if (!roomIds.isEmpty()) {
+            answerRepository.deleteByRoomIds(roomIds);
+        }
+        roomRepository.deleteAll(rooms);
     }
 
     // ── INTERNAL HELPERS ────────────────────────────────────────────────────

@@ -2,11 +2,13 @@ package com.quizroyale.quiz_royale.controllers.battle;
 
 import com.quizroyale.quiz_royale.dto.battle.BattleAnswerRequest;
 import com.quizroyale.quiz_royale.dto.battle.ReadyToggleRequest;
+import com.quizroyale.quiz_royale.dto.battle.StartBattleRequest;
 import com.quizroyale.quiz_royale.services.battle.BattleService;
 import jakarta.validation.Valid;
 import org.springframework.messaging.handler.annotation.DestinationVariable;
 import org.springframework.messaging.handler.annotation.MessageExceptionHandler;
 import org.springframework.messaging.handler.annotation.MessageMapping;
+import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.messaging.simp.annotation.SendToUser;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.server.ResponseStatusException;
@@ -36,9 +38,14 @@ public class BattleWebSocketController {
     @MessageMapping("/room/{roomCode}/start")
     public void startMatch(
             @DestinationVariable String roomCode,
+            @Payload(required = false) StartBattleRequest request,
             Principal principal
     ) {
-        battleService.startMatch(principal.getName(), roomCode);
+        battleService.startMatch(
+                principal.getName(),
+                roomCode,
+                request != null ? request.excludeQuestionIds() : null
+        );
     }
 
     @MessageMapping("/room/{roomCode}/answer")

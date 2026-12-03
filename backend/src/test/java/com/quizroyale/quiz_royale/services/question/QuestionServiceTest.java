@@ -16,10 +16,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -195,7 +194,7 @@ class QuestionServiceTest {
     }
 
     @Test
-    void selectQuestionsPrioritizingUnseen_putsUnseenFirstThenOldestSeen() {
+    void selectQuestionsWithExclusions_picksUnseenFirstThenRandomFallbackWhenExhausted() {
         Question q2 = new Question("Q2", "A", "B", "C", "D", OptionChoice.A, "E", Category.DSA, Difficulty.EASY);
         q2.setId(2L);
         Question q3 = new Question("Q3", "A", "B", "C", "D", OptionChoice.A, "E", Category.DSA, Difficulty.EASY);
@@ -203,21 +202,19 @@ class QuestionServiceTest {
         Question q4 = new Question("Q4", "A", "B", "C", "D", OptionChoice.A, "E", Category.DSA, Difficulty.EASY);
         q4.setId(4L);
 
-        Instant now = Instant.now();
-        Map<Long, Instant> seenMap = QuestionService.toLastSeenMap(List.of(
-                new Object[]{1L, now.minusSeconds(10)},
-                new Object[]{2L, now.minusSeconds(300)}
-        ));
+        List<Question> pool = List.of(savedQuestion, q2, q3, q4);
+        Set<Long> excludeOneAndTwo = Set.of(1L, 2L);
 
-        List<Question> pickedTwo = QuestionService.selectQuestionsPrioritizingUnseen(
-                List.of(savedQuestion, q2, q3, q4), 2, seenMap
-        );
+        List<Question> pickedTwo = QuestionService.selectQuestionsWithExclusions(pool, 2, excludeOneAndTwo);
         assertThat(pickedTwo).extracting(Question::getId).containsExactlyInAnyOrder(3L, 4L);
 
-        List<Question> pickedThree = QuestionService.selectQuestionsPrioritizingUnseen(
-                List.of(savedQuestion, q2, q3, q4), 3, seenMap
-        );
+        // Requesting 3 when only 2 are unseen puts unseen (3, 4) first, then 1 random fallback from (1, 2)
+        List<Question> pickedThree = QuestionService.selectQuestionsWithExclusions(pool, 3, excludeOneAndTwo);
         assertThat(pickedThree.subList(0, 2)).extracting(Question::getId).containsExactlyInAnyOrder(3L, 4L);
-        assertThat(pickedThree.get(2).getId()).isEqualTo(2L);
+        assertThat(pickedThree.get(2).getId()).isIn(1L, 2L);
+
+        // Once all questions are seen, selection still fills randomly across the full pool
+        List<Question> resetPicked = QuestionService.selectQuestionsWithExclusions(pool, 2, Set.of(1L, 2L, 3L, 4L));
+        assertThat(resetPicked).hasSize(2);
     }
 }

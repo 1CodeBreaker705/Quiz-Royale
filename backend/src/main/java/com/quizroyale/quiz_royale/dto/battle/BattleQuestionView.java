@@ -4,6 +4,7 @@ import com.quizroyale.quiz_royale.entities.battle.BattleQuestion;
 
 public record BattleQuestionView(
         int questionNumber,
+        Long questionId,
         int totalQuestions,
         String questionText,
         String optionA,
@@ -24,6 +25,7 @@ public record BattleQuestionView(
     ) {
         return new BattleQuestionView(
                 question.getQuestionOrder() + 1,
+                question.getSourceQuestionId(),
                 totalQuestions,
                 question.getQuestionText(),
                 question.getOptionA(),

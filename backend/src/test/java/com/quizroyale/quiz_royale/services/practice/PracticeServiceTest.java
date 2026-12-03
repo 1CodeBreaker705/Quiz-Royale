@@ -26,10 +26,12 @@ import org.springframework.web.server.ResponseStatusException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -91,10 +93,45 @@ class PracticeServiceTest {
         assertThat(response.currentQuestion().correct()).isNull();
         assertThat(response.questions()).hasSize(2);
         assertThat(response.questions()).allSatisfy(q -> {
+            assertThat(q.questionId()).isIn(10L, 11L);
             assertThat(q.correctOption()).isNull();
             assertThat(q.explanation()).isNull();
             assertThat(q.correct()).isNull();
         });
+    }
+
+    @Test
+    void startSession_cleansCompletedSessionsFirstAndExcludesSeenQuestions() {
+        PracticeSession finishedPrev = buildSession(player, PracticeMode.UNTIMED, null);
+        finishedPrev.setStatus(PracticeStatus.COMPLETED);
+        when(questionService.findMatchingEntities(Category.DSA, null)).thenReturn(List.of(q1, q2));
+        when(practiceSessionRepository.findByUserIdAndStatus(1L, PracticeStatus.COMPLETED))
+                .thenReturn(List.of(finishedPrev));
+        when(practiceSessionRepository.save(any(PracticeSession.class))).thenAnswer(inv -> {
+            PracticeSession s = inv.getArgument(0);
+            s.setId(200L);
+            return s;
+        });
+
+        StartPracticeRequest req = new StartPracticeRequest(Category.DSA, null, 1, PracticeMode.UNTIMED, null, Set.of(10L));
+        PracticeSessionResponse res = practiceService.startSession(player, req);
+
+        verify(practiceSessionRepository).deleteAll(List.of(finishedPrev));
+        assertThat(res.questions()).hasSize(1);
+        assertThat(res.questions().get(0).questionId()).isEqualTo(11L);
+    }
+
+    @Test
+    void cleanupOnLogoutAndStaleSchedule_deleteExpectedPracticeSessions() {
+        PracticeSession s = buildSession(player, PracticeMode.UNTIMED, null);
+        when(practiceSessionRepository.findByUserId(1L)).thenReturn(List.of(s));
+
+        practiceService.cleanupSessionsOnLogout(1L);
+        verify(practiceSessionRepository).deleteAll(List.of(s));
+
+        when(practiceSessionRepository.findStaleSessions(any(), any(), any(), any(), any())).thenReturn(List.of());
+        assertThat(practiceService.cleanupStaleSessions(Instant.now())).isZero();
+        verify(practiceSessionRepository, never()).deleteAll(List.of());
     }
 
     @Test

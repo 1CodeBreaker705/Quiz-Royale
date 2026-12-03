@@ -425,4 +425,47 @@ class BattleServiceTest {
                 assertThat(entry.score()).isZero()
         );
     }
+
+    @Test
+    void leaveRoom_afterCompletion_deletesRoomOnlyWhenNoConnectedPlayerRemains() {
+        BattleRoom room = new BattleRoom("ABC123", alice, Category.DSA, Difficulty.EASY, 2, 20, 4);
+        ReflectionTestUtils.setField(room, "id", 10L);
+        room.setStatus(BattleRoom.RoomStatus.COMPLETED);
+        BattleParticipant aliceP = new BattleParticipant(alice, true, true);
+        BattleParticipant bobP = new BattleParticipant(bob, false, true);
+        room.addParticipant(aliceP);
+        room.addParticipant(bobP);
+
+        when(roomRepository.findByRoomCode("ABC123")).thenReturn(Optional.of(room));
+        when(participantRepository.findByRoomIdAndUserId(10L, alice.getId())).thenReturn(Optional.of(aliceP));
+        when(participantRepository.findByRoomIdAndUserId(10L, bob.getId())).thenReturn(Optional.of(bobP));
+
+        // First player leaves -> second still connected, room preserved
+        battleService.leaveRoom(alice, "ABC123");
+        assertThat(aliceP.isConnected()).isFalse();
+        verify(roomRepository).save(room);
+
+        // Last connected player leaves -> answers cleared then room deleted
+        battleService.leaveRoom(bob, "ABC123");
+        assertThat(bobP.isConnected()).isFalse();
+        verify(answerRepository).deleteByRoomIds(List.of(10L));
+        verify(roomRepository).deleteAll(List.of(room));
+    }
+
+    @Test
+    void cleanupStaleRooms_clearsAnswersAndDeletesExpiredRooms() {
+        BattleRoom stale = new BattleRoom("OLD123", alice, Category.DSA, Difficulty.EASY, 2, 20, 2);
+        ReflectionTestUtils.setField(stale, "id", 55L);
+        stale.setStatus(BattleRoom.RoomStatus.COMPLETED);
+        stale.addParticipant(new BattleParticipant(alice, true, true));
+
+        when(roomRepository.findStaleRooms(any(), any(), any(), any(), any())).thenReturn(List.of(stale));
+        when(roomRepository.findByRoomCode("OLD123")).thenReturn(Optional.of(stale));
+
+        int deletedCount = battleService.cleanupStaleRooms(Instant.now().plusSeconds(7200));
+
+        assertThat(deletedCount).isEqualTo(1);
+        verify(answerRepository).deleteByRoomIds(List.of(55L));
+        verify(roomRepository).deleteAll(List.of(stale));
+    }
 }

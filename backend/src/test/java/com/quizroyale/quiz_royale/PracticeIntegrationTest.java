@@ -264,44 +264,66 @@ class PracticeIntegrationTest {
     }
 
     @Test
-    void consecutiveSessions_prioritizeUnseenQuestionsFirst() throws Exception {
-        questionRepository.save(new Question(
+    void consecutiveSessions_respectExcludeIdsAndCleanupFinishedOrLoggedOutSessions() throws Exception {
+        Question extra3 = questionRepository.save(new Question(
                 "DSA Extra Q3?", "A3", "B3", "C3", "D3",
                 OptionChoice.A, "Exp3", Category.DSA, Difficulty.EASY
         ));
-        questionRepository.save(new Question(
+        Question extra4 = questionRepository.save(new Question(
                 "DSA Extra Q4?", "A4", "B4", "C4", "D4",
                 OptionChoice.B, "Exp4", Category.DSA, Difficulty.MEDIUM
         ));
 
-        StartPracticeRequest req = new StartPracticeRequest(Category.DSA, null, 2, PracticeMode.UNTIMED, null);
+        StartPracticeRequest req1 = new StartPracticeRequest(Category.DSA, null, 2, PracticeMode.UNTIMED, null);
         MvcResult firstRaw = mockMvc.perform(post("/api/practice/start")
                         .header("Authorization", "Bearer " + playerToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(req)))
+                        .content(objectMapper.writeValueAsString(req1)))
                 .andExpect(status().isCreated())
                 .andReturn();
         PracticeSessionResponse first = objectMapper.readValue(
                 firstRaw.getResponse().getContentAsString(), PracticeSessionResponse.class
         );
-        Set<String> seenInFirst = first.questions().stream()
-                .map(PracticeQuestionView::questionText)
+        Set<Long> seenIds = first.questions().stream()
+                .map(PracticeQuestionView::questionId)
                 .collect(Collectors.toSet());
-        assertThat(seenInFirst).hasSize(2);
+        assertThat(seenIds).hasSize(2).doesNotContainNull();
 
+        // Finish session 1 -> starting session 2 with excludeQuestionIds both picks unseen questions AND cleans session 1
+        mockMvc.perform(post("/api/practice/" + first.sessionId() + "/next")
+                        .header("Authorization", "Bearer " + playerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new PracticeAnswerRequest(OptionChoice.A))))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/practice/" + first.sessionId() + "/next")
+                        .header("Authorization", "Bearer " + playerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new PracticeAnswerRequest(OptionChoice.A))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPLETED"));
+
+        StartPracticeRequest req2 = new StartPracticeRequest(Category.DSA, null, 2, PracticeMode.UNTIMED, null, seenIds);
         MvcResult secondRaw = mockMvc.perform(post("/api/practice/start")
                         .header("Authorization", "Bearer " + playerToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(req)))
+                        .content(objectMapper.writeValueAsString(req2)))
                 .andExpect(status().isCreated())
                 .andReturn();
         PracticeSessionResponse second = objectMapper.readValue(
                 secondRaw.getResponse().getContentAsString(), PracticeSessionResponse.class
         );
-        Set<String> seenInSecond = second.questions().stream()
-                .map(PracticeQuestionView::questionText)
+        Set<Long> secondIds = second.questions().stream()
+                .map(PracticeQuestionView::questionId)
                 .collect(Collectors.toSet());
-        assertThat(seenInSecond).hasSize(2);
-        assertThat(seenInSecond).doesNotContainAnyElementsOf(seenInFirst);
+        assertThat(secondIds).hasSize(2).doesNotContainAnyElementsOf(seenIds);
+        assertThat(secondIds).containsAnyOf(extra3.getId(), extra4.getId());
+        assertThat(practiceSessionRepository.findById(first.sessionId())).isEmpty();
+        assertThat(practiceSessionRepository.findById(second.sessionId())).isPresent();
+
+        // Calling POST /api/auth/logout clears remaining active/finished practice sessions for that user cleanly
+        mockMvc.perform(post("/api/auth/logout")
+                        .header("Authorization", "Bearer " + playerToken))
+                .andExpect(status().isNoContent());
+        assertThat(practiceSessionRepository.findById(second.sessionId())).isEmpty();
     }
 }

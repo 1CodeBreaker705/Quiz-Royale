@@ -1,6 +1,6 @@
 # 05 — Local Setup, Deployment Architecture, Tests & Step-by-Step Cloud Deployment
 
-Everything you need to run Quiz Royale on your own laptop, understand **why** our production deployment uses **Vercel (Frontend) + Docker (`backend/Dockerfile`) + Cloud PostgreSQL**, verify all **87 automated backend tests**, and deploy live step by step — written clearly without assuming prior Docker or DevOps experience.
+Everything you need to run Quiz Royale on your own laptop, understand **why** our production deployment uses **Vercel (Frontend) + Docker (`backend/Dockerfile`) + Cloud PostgreSQL**, verify all **91 automated backend tests**, and deploy live step by step — written clearly without assuming prior Docker or DevOps experience.
 
 ---
 
@@ -8,7 +8,7 @@ Everything you need to run Quiz Royale on your own laptop, understand **why** ou
 1. [Final Production Architecture (Why Vercel + Backend Docker + Cloud PostgreSQL?)](#1-final-production-architecture-why-vercel--backend-docker--cloud-postgresql)
 2. [How to Run Everything on Your Laptop (Dev & Optional Local Docker)](#2-how-to-run-everything-on-your-laptop-dev--optional-local-docker)
 3. [Deployment & Container Files Explained Line-by-Line](#3-deployment--container-files-explained-line-by-line)
-4. [All 16 Automated Test Suites (`87` Tests Total)](#4-all-16-automated-test-suites-87-tests-total)
+4. [All 16 Automated Test Suites (`91` Tests Total)](#4-all-16-automated-test-suites-91-tests-total)
 5. [Step-by-Step Guide: How to Deploy Now (`Cloud PostgreSQL + Backend Docker + Vercel`)](#5-step-by-step-guide-how-to-deploy-now-cloud-postgresql--backend-docker--vercel)
 6. [Complete Environment Variable Guide & Pre-Launch Checklist](#6-complete-environment-variable-guide--pre-launch-checklist)
 7. [Alternative Self-Hosted Option: Single Linux VPS (`Docker + Caddy`)](#7-alternative-self-hosted-option-single-linux-vps-docker--caddy)
@@ -63,7 +63,7 @@ flowchart LR
    cd "E:\Quiz Royale\backend"
    .\gradlew.bat bootRun
    ```
-   Wait until the console says Tomcat started on `8080`. `DataInitializer` automatically creates `admin` / `admin123` (`ADMIN`) and seeds all `200` CS questions from `questions-seed.csv`.
+   Wait until the console says Tomcat started on `8080`. `DataInitializer` automatically creates `admin` / `admin123` (`ADMIN`) and seeds all `450` CS questions (`50` per category) from `questions-seed.csv`.
 
 2. **Terminal 2 — Start React Frontend (`5173`):**
    ```powershell
@@ -97,7 +97,7 @@ Runs the production Java 25 container locally against whatever `DB_URL`, `JWT_SE
 
 ---
 
-## 4. All 16 Automated Test Suites (`87` Tests Total)
+## 4. All 16 Automated Test Suites (`91` Tests Total)
 
 Always run all backend tests and frontend TypeScript + Vite build before pushing to deploy:
 ```powershell
@@ -108,29 +108,29 @@ cd "E:\Quiz Royale\frontend"
 npm.cmd run build
 ```
 
-### Every Test File Explained (`87` `@Test` Methods)
+### Every Test File Explained (`91` `@Test` Methods)
 
 | Test Suite | How It Runs | Tests | What It Checks |
 |---|---|---|---|
-| `QuizRoyaleApplicationTests` | `@SpringBootTest` | `1` | Confirms the full Spring Boot server boots cleanly with `DataInitializer` |
-| `AuthAndUserIntegrationTest` | `@SpringBootTest` + `MockMvc` | `5` | `/api/auth/health`, missing/invalid JWT rejection (`401`), weak password & `@Valid` form errors (`400`), register -> role-checked login (`PLAYER` / `ADMIN` tab `403` guard) -> `/api/users/me` flow |
+| `QuizRoyaleApplicationTests` | `@SpringBootTest` | `1` | Confirms the full Spring Boot server boots cleanly with `DataInitializer` and `@EnableScheduling` |
+| `AuthAndUserIntegrationTest` | `@SpringBootTest` + `MockMvc` | `5` | `/api/auth/health`, `/api/auth/logout` `401` guard, missing/invalid JWT rejection (`401`), weak password & `@Valid` form errors (`400`), register -> role-checked login (`PLAYER` / `ADMIN` tab `403` guard) -> `/api/users/me` flow |
 | `AdminQuestionIntegrationTest` | `@SpringBootTest` + `MockMvc` | `3` | `ADMIN` vs `PLAYER` access rules, create/edit/delete lifecycle + `409` duplicate check, bad input errors |
 | `QuestionCatalogAndImportIntegrationTest` | `@SpringBootTest` + `MockMvc` | `3` | `/api/questions/categories` difficulty breakdown counts, `/api/admin/questions/import` valid upload & empty file `400` |
-| `PracticeIntegrationTest` | `@SpringBootTest` + `MockMvc` | `3` | `UNTIMED` drill & stats surviving admin question deletion (Snapshot Pattern!), `TIMED` deadline expiration & other-user `403` block, and unseen-first non-repeating consecutive sessions |
-| `BattleIntegrationTest` | `@SpringBootTest(RANDOM_PORT)` + real STOMP WebSockets | `5` | Live self-paced REST + WebSocket battle (`MATCH_STARTED`, spoiler-free `questions[]`, 1-step `POST /next` `{ selectedOption }` locking without option auto-lock, legacy STOMP `/answer`, duplicate rejection, flat `+100` scoring + unlocked `review[]`), `5s` whole-battle timeout finalizing unfinished players, mid-match Wi-Fi drop reconnect recovery & `1s` grace cancellation, plus unseen-first non-repeating consecutive battles |
+| `PracticeIntegrationTest` | `@SpringBootTest` + `MockMvc` | `3` | `UNTIMED` drill & stats surviving admin question deletion (Snapshot Pattern!), `TIMED` deadline expiration & other-user `403` block, `excludeQuestionIds` non-repeating consecutive sessions, auto-cleanup on new start, and `POST /api/auth/logout` session cleanup |
+| `BattleIntegrationTest` | `@SpringBootTest(RANDOM_PORT)` + real STOMP WebSockets | `5` | Live self-paced REST + WebSocket battle (`MATCH_STARTED`, spoiler-free `questions[]`, 1-step `POST /next` `{ selectedOption }` locking without option auto-lock, legacy STOMP `/answer`, duplicate rejection, flat `+100` scoring + unlocked `review[]`), `5s` whole-battle timeout finalizing unfinished players, mid-match Wi-Fi drop reconnect recovery & `1s` grace cancellation, plus `excludeQuestionIds` non-repeating battles and `/leave` deleting finished/cancelled rooms once all connected viewers exit |
 | `WebSocketFoundationIntegrationTest` | `@SpringBootTest(RANDOM_PORT)` + `WebSocketStompClient` | `2` | Rejecting missing/bad JWT on STOMP `CONNECT` + verifying `/app/ping -> /topic/pong` and `/app/ping/private -> /user/queue/reply` |
 | `QuestionRepositoryTest` | `@DataJpaTest` | `4` | Auto timestamps, edit duplicate check, 4 category/difficulty queries, hard delete |
-| `QuestionImportServiceTest` | `@DataJpaTest` | `6` | Imports real `questions-seed.csv` (`200` questions across `9` subjects, skipping duplicates on re-run), imports `quiz-royale-template.csv` (`9` rows covering all `9` backend categories), malformed quotes/BOM/duplicates + aliases (`C++`/`OS`/`OOP`/`CN`/`SYS_DESIGN`/`DB`), bad header `400`, `parseCsvLine` quotes & commas |
+| `QuestionImportServiceTest` | `@DataJpaTest` | `6` | Imports real `questions-seed.csv` (`450` questions — `50` each across all `9` subjects, skipping duplicates on re-run), imports `quiz-royale-template.csv` (`9` rows covering all `9` backend categories), malformed quotes/BOM/duplicates + aliases (`C++`/`OS`/`OOP`/`CN`/`SYS_DESIGN`/`DB`), bad header `400`, `parseCsvLine` quotes & commas |
 | `DataInitializerTest` | Mockito Unit Test | `4` | Verifies local seeding (`seedQuestions=true`), skipping CSV auto-seed in production (`seedQuestions=false`), creating `ADMIN` from env vars, skipping duplicate emails, and rejecting weak `ADMIN_PASSWORD` when enforced in `prod` |
 | `PostgresUrlNormalizerTest` | Unit + Spring Binding Test | `7` | Verifies `PostgresUrlNormalizer` and `DatabaseUrlConfig` convert `postgres://`, `postgresql://`, and `jdbc:postgresql://user:pass@...` URLs into clean `org.postgresql.Driver`-accepted JDBC URLs (preserving `+`, decoding `%XX`, untouched H2 URLs, and respecting explicit `DB_USER` / `DB_PASSWORD` overrides) |
 | `JwtServiceTest` | Plain Java | `4` | Token creation plus tampered, malformed, and expired token rejection |
 | `UserServiceTest` | Mockito Unit Test | `13` | Username trim + email lowercase, strong password + username-substring guards (`400`), BCrypt hash, conflict checks, login by username or email, wrong password `401`, `expectedRole` `403` guards (`PLAYER` vs `ADMIN`), user lookup |
-| `QuestionServiceTest` | Mockito Unit Test | `9` | Spacing cleanup, duplicate checks, 4 filter query routes, missing `404`, single-query subject summaries, `selectQuestionsPrioritizingUnseen` unseen-first + oldest-seen ordering |
-| `PracticeServiceTest` | Mockito Unit Test | `7` | Default `180s` timed mode hiding scores/answers until `COMPLETED`, too-few-questions `400`, spoiler-free stats + duplicate `409`, 1-click `nextQuestion` advancement & review unlock, expired `TIMED` session auto-completion, owner `403` |
-| `BattleServiceTest` | Mockito Unit Test | `11` | Room creation (`25Q` / `180s`), full room `409`, host-only / `>=2` / ready checks, host handoff on leave, cancel broadcast, invalid payload ack rejection, flat `+100` scoring + masked live ack/leaderboard, `advanceQuestion` 1-step `BattleNextRequest` submit+lock+advance, unanswered `400` & completion |
+| `QuestionServiceTest` | Mockito Unit Test | `9` | Spacing cleanup, duplicate checks, 4 filter query routes, missing `404`, single-query subject summaries, `selectQuestionsWithExclusions` unseen-first + random fallback once exhausted |
+| `PracticeServiceTest` | Mockito Unit Test | `9` | Default `180s` timed mode hiding scores/answers until `COMPLETED`, too-few-questions `400`, spoiler-free stats + duplicate `409`, 1-click `nextQuestion` advancement & review unlock, expired `TIMED` session auto-completion, owner `403`, prior finished-session cleanup on new start, `excludeQuestionIds` filtering, and logout/stale cleanup |
+| `BattleServiceTest` | Mockito Unit Test | `13` | Room creation (`25Q` / `180s`), full room `409`, host-only / `>=2` / ready checks, host handoff on leave, cancel broadcast, invalid payload ack rejection, flat `+100` scoring + masked live ack/leaderboard, `advanceQuestion` 1-step `BattleNextRequest` submit+lock+advance, unanswered `400` & completion, post-finish `leaveRoom` deletion only when last connected player leaves, and scheduled stale-room cleanup |
 
 #### How These Test Types Work (Fast vs. Full End-to-End)
-- **Plain Java, Config & Mockito Tests (`JwtServiceTest`, `DataInitializerTest`, `PostgresUrlNormalizerTest`, `*ServiceTest` — `55` tests):** Replace SQL repositories with fake Mockito objects or isolated Spring property binding contexts. Runs in milliseconds without starting Tomcat or a live DB server.
+- **Plain Java, Config & Mockito Tests (`JwtServiceTest`, `DataInitializerTest`, `PostgresUrlNormalizerTest`, `*ServiceTest` — `59` tests):** Replace SQL repositories with fake Mockito objects or isolated Spring property binding contexts. Runs in milliseconds without starting Tomcat or a live DB server.
 - **Database Tests (`QuestionRepositoryTest`, `QuestionImportServiceTest` — `10` tests):** `@DataJpaTest` starts **only** Hibernate + in-memory H2 SQL (`create-drop`) to verify real SQL queries and CSV saving.
 - **Full HTTP Integration Tests (`14` tests):** `@SpringBootTest` + `@AutoConfigureMockMvc` boots the whole app and sends simulated HTTP requests through Spring Security + SQL via `MockMvc`.
 - **Live WebSocket Integration Tests (`8` tests incl. boot smoke test):** `@SpringBootTest(webEnvironment = RANDOM_PORT)` starts embedded Tomcat on a random port and opens real `WebSocketStompClient` connections (`BattleIntegrationTest Lines 59–61` shortens `battle.disconnect-grace-seconds=1` so reconnect/cancellation timing tests finish quickly). All integration suites clean up rows in `@AfterEach`.
@@ -140,7 +140,7 @@ npm.cmd run build
 ## 5. Step-by-Step Guide: How to Deploy Now (`Cloud PostgreSQL + Backend Docker + Vercel`)
 
 ### Step 0 — Push Latest Code to GitHub
-Confirm `.\gradlew.bat clean test` (`87` tests) and `npm.cmd run build` pass locally, then commit and push your repository to GitHub (Vercel and Render/Railway deploy straight from your GitHub repo).
+Confirm `.\gradlew.bat clean test` (`91` tests) and `npm.cmd run build` pass locally, then commit and push your repository to GitHub (Vercel and Render/Railway deploy straight from your GitHub repo).
 
 ### Step 1 — Create Your Cloud PostgreSQL Database (**Neon**, **Supabase**, or **Render PostgreSQL**)
 1. Sign in to [Neon](https://neon.tech) (free tier stays available) or Render/Railway PostgreSQL and create a new PostgreSQL database (e.g., `quiz_royale`).
@@ -238,9 +238,10 @@ Expected output: `{"status":"UP"}`.
 | `JWT_EXPIRATION_MS` | Default `86400000` (`24h`) | How long login tokens remain valid (in milliseconds) |
 | `ADMIN_USERNAME` / `ADMIN_EMAIL` | Defaults `admin` / `admin@quizroyale.com` | Starter `ADMIN` handle & email seeded on first boot by `DataInitializer` (change **both** plus password later to add another Admin) |
 | `ADMIN_PASSWORD` | **Required (no default)** | Strong starter admin password (`PasswordPolicy`: 8–128 chars, upper, lower, number, special char, no spaces); server refuses to boot if missing or weak |
-| `SEED_QUESTIONS` | Default `false` | Production defaults to `false` (upload your own CSV via Admin Bank); set `true` locally or only if you want the 200 starter CSV rows auto-imported |
+| `SEED_QUESTIONS` | Default `false` | Production defaults to `false` (upload your own CSV via Admin Bank); set `true` locally or only if you want the 450 starter CSV rows auto-imported |
 | `CORS_ALLOWED_ORIGINS` | Default `http://localhost:5173,http://localhost:3000,http://localhost` | Comma-separated exact `https://` Vercel/custom frontend URLs (no trailing `/`) |
 | `BATTLE_DISCONNECT_GRACE_SECONDS` | Default `30` | Seconds before an offline player is removed / replaced as host |
+| `CLEANUP_INTERVAL_MS` | Default `900000` (`15m`) | Fixed-delay interval (ms) for `@Scheduled` cleanup of stale Practice sessions and finished/abandoned Battle rooms |
 
 ### Frontend (Vercel Build Settings)
 
@@ -267,7 +268,7 @@ Expected output: `{"status":"UP"}`.
 - [ ] Strong Base64 `JWT_SECRET` (`>= 32` bytes) and strong `ADMIN_PASSWORD` set
 - [ ] `VITE_API_BASE_URL=https://<backend-domain>` (no trailing `/`) set on Vercel before building
 - [ ] `CORS_ALLOWED_ORIGINS=https://<your-app>.vercel.app` (no trailing `/`) updated on backend
-- [ ] `.\gradlew.bat clean test` (`87` tests) and `npm.cmd run build` pass
+- [ ] `.\gradlew.bat clean test` (`91` tests) and `npm.cmd run build` pass
 
 ---
 

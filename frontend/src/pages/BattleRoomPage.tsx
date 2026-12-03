@@ -21,6 +21,7 @@ import { ToastBanner, type ToastItem } from '../components/ToastBanner';
 import { ui } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { ApiError, battleApi } from '../services/api';
+import { getSeenQuestionIds, recordSeenQuestionIds } from '../services/seenQuestions';
 import { useBattleSocket } from '../services/useBattleSocket';
 import { useQuizHotkeys, useSerializedStepQueue } from '../services/useQuizControls';
 import type {
@@ -212,6 +213,15 @@ export function BattleRoomPage() {
             : [];
       if (nextPool.length > 0) {
         setQuestions(nextPool);
+        if (state.questions && state.questions.length > 0) {
+          recordSeenQuestionIds(
+            user?.id,
+            state.category,
+            state.difficulty,
+            state.questions.map((q) => q.questionId),
+            `b:${state.roomCode}:${state.startedAt ?? ''}`
+          );
+        }
       }
 
       if (forceReset) {
@@ -230,7 +240,7 @@ export function BattleRoomPage() {
         setSelectedOption(activeQ.selectedOption);
       }
     },
-    [hasPending, resetQueue]
+    [hasPending, resetQueue, user?.id]
   );
 
   const loadRoom = useCallback(async () => {
@@ -378,9 +388,13 @@ export function BattleRoomPage() {
 
   const handleStartMatch = async () => {
     setBusy(true);
+    const excludeQuestionIds = getSeenQuestionIds(user?.id, room?.category, room?.difficulty);
     try {
-      if (!sendStart()) {
-        const res = await battleApi.startMatch(normalizedCode);
+      if (!sendStart(excludeQuestionIds)) {
+        const res = await battleApi.startMatch(
+          normalizedCode,
+          excludeQuestionIds.length > 0 ? excludeQuestionIds : undefined
+        );
         syncFromState(res);
       }
     } catch (err) {
@@ -394,10 +408,11 @@ export function BattleRoomPage() {
     setBusy(true);
     try {
       await battleApi.leaveRoom(normalizedCode);
-      navigate('/');
-    } catch (err) {
-      pushToast('error', err instanceof ApiError ? err.message : 'Unable to leave room');
+    } catch {
+      // Room may already be cleaned up after completion/cancel; still return cleanly
+    } finally {
       setBusy(false);
+      navigate('/');
     }
   };
 
@@ -648,9 +663,9 @@ export function BattleRoomPage() {
             </button>
           )}
           {(room.status === 'COMPLETED' || room.status === 'CANCELLED') && (
-            <Link to="/" className={`${ui.btnBase} ${ui.btnSm} ${ui.btnPrimary}`}>
+            <button type="button" className={`${ui.btnBase} ${ui.btnSm} ${ui.btnPrimary}`} onClick={handleLeave} disabled={busy}>
               Back to Hub
-            </Link>
+            </button>
           )}
         </div>
       </div>

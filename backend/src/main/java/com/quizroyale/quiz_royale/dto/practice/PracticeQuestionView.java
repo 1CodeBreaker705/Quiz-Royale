@@ -4,6 +4,7 @@ import com.quizroyale.quiz_royale.entities.practice.PracticeQuestion;
 
 public record PracticeQuestionView(
         int questionNumber,
+        Long questionId,
         String questionText,
         String optionA,
         String optionB,
@@ -22,6 +23,7 @@ public record PracticeQuestionView(
     public static PracticeQuestionView from(PracticeQuestion question, boolean revealAnswers) {
         return new PracticeQuestionView(
                 question.getQuestionOrder() + 1,
+                question.getSourceQuestionId(),
                 question.getQuestionText(),
                 question.getOptionA(),
                 question.getOptionB(),

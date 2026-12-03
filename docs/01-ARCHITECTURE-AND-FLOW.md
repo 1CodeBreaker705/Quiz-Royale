@@ -102,7 +102,7 @@ When you run `.\gradlew.bat bootRun` (or `java -jar app.jar` in Docker), Java ru
    - Spring generates working SQL code for all 8 repository interfaces.
    - Builds `JwtService`, `QuestionService`, `QuestionImportService`, `UserService`, `PracticeService`, and `BattleService` (which prepares its `256` room lock objects and starts a `4`-thread background **daemon** timer pool named `battle-scheduler` — scheduled `ScheduledFuture` timers wait in RAM holding `0` threads until a deadline fires, and daemon threads exit cleanly on shutdown; see [00 § 3.5](00-BEGINNER-SPRINGBOOT-AND-WEBSOCKETS.md#35-why-java-needs-room-locks-thread-pools--daemon-threads-synchronized-concurrenthashmap-setdaemontrue-volatile)).
    - Builds `PasswordEncoder` (`BCrypt`), `CorsConfigurationSource`, `SecurityFilterChain`, `WebSocketConfig`, `GlobalExceptionHandler`, and all 8 controllers.
-5. **Seed Starter Admin & Local Test Questions:** [DataInitializer.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/DataInitializer.java) creates the configured `ADMIN` user(s) (if missing) and imports all `200` starter CS questions from [questions-seed.csv](../backend/src/main/resources/data/questions-seed.csv) **only when `app.seed.questions=true`** (enabled locally, `false` in production by default) and the `questions` table has `0` rows.
+5. **Seed Starter Admin & Local Test Questions:** [DataInitializer.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/DataInitializer.java) creates the configured `ADMIN` user(s) (if missing) and imports all `450` starter CS questions (`50` per subject) from [questions-seed.csv](../backend/src/main/resources/data/questions-seed.csv) **only when `app.seed.questions=true`** (enabled locally, `false` in production by default) and the `questions` table has `0` rows.
 6. **Ready for Traffic:** Built-in Tomcat starts listening on port `8080` (`${PORT:8080}` in prod) with a reusable pool of HTTP worker threads (`10–200` by default) plus an NIO `Poller` watching open WebSocket `/ws` connections without holding idle threads. Opening `GET /api/auth/health` replies `200 {"status":"UP"}`.
 
 ---
@@ -127,13 +127,13 @@ When you run `.\gradlew.bat bootRun` (or `java -jar app.jar` in Docker), Java ru
 | `27, 35` | `runtimeOnly 'org.postgresql:postgresql'` & `'com.h2database:h2'` | Bundles both DB drivers so local runs use H2 in memory and prod runs use PostgreSQL without editing Java code |
 | `28–33` | `testImplementation 'spring-boot-starter-*-test'` + `junit-platform-launcher` | Installs JUnit 5, Mockito, `MockMvc`, `@DataJpaTest`, and `WebSocketStompClient` for running tests |
 | `38–40` | `io.jsonwebtoken:jjwt-api/impl/jackson:0.12.6` | Gives `JwtService` the `jjwt` functions to build and check JWT login tokens |
-| `43–45` | `tasks.named('test') { useJUnitPlatform() }` | Enables JUnit 5 so `.\gradlew.bat clean test` runs all `87` tests across `16` suites |
+| `43–45` | `tasks.named('test') { useJUnitPlatform() }` | Enables JUnit 5 so `.\gradlew.bat clean test` runs all `91` tests across `16` suites |
 
 ---
 
 ## 4. Dev vs. Production Settings (`application.properties` & `application-prod.properties`)
 
-### 4.1 Local Settings: [application.properties](../backend/src/main/resources/application.properties) (`Lines 1–70`)
+### 4.1 Local Settings: [application.properties](../backend/src/main/resources/application.properties) (`Lines 1–71`)
 
 | Lines | Setting & Exact Value | Plain Reason |
 |---|---|---|
@@ -146,11 +146,11 @@ When you run `.\gradlew.bat bootRun` (or `java -jar app.jar` in Docker), Java ru
 | `33–35` | `server.port=8080`, `spring.servlet.multipart.max-file-size=5MB`, `max-request-size=5MB` | Opens Tomcat on `8080` and caps CSV uploads at `5 MB` |
 | `41–42` | `logging.level.com.quizroyale=DEBUG`, `org.hibernate.orm.jdbc.bind=TRACE` | Shows helpful debug messages and SQL `?` parameter values while developing locally |
 | `49–51` | `jwt.secret=...` (Base64 secret), `jwt.expiration-ms=86400000` | Server signing password (`48` bytes = `384` bits `>= 256` bits minimum) and `24h` token lifespan (`24 * 60 * 60 * 1000`) |
-| `57–61` | `app.admin.username=admin`, `email=admin@quizroyale.com`, `password=admin123`, `enforce-strong-password=false`, `app.seed.questions=true` | Local-only default admin credentials (strength check relaxed locally) and `true` flag so H2 auto-loads `200` starter test questions |
+| `57–61` | `app.admin.username=admin`, `email=admin@quizroyale.com`, `password=admin123`, `enforce-strong-password=false`, `app.seed.questions=true` | Local-only default admin credentials (strength check relaxed locally) and `true` flag so H2 auto-loads `450` starter test questions |
 | `65` | `app.cors.allowed-origins=http://localhost:5173,http://localhost:3000` | Website addresses allowed to call both REST APIs and `/ws` WebSockets |
-| `70` | `battle.disconnect-grace-seconds=30` | Waits `30s` if a player drops Wi-Fi before removing them |
+| `70–71` | `battle.disconnect-grace-seconds=30`, `app.cleanup.interval-ms=900000` | Waits `30s` if a player drops Wi-Fi before removing them, and sweeps expired/abandoned sessions & battle rooms every `15m` (`900000ms`) |
 
-### 4.2 Production Settings: [application-prod.properties](../backend/src/main/resources/application-prod.properties) (`Lines 1–43`)
+### 4.2 Production Settings: [application-prod.properties](../backend/src/main/resources/application-prod.properties) (`Lines 1–44`)
 Turned on whenever `SPRING_PROFILES_ACTIVE=prod` (or `-Dspring.profiles.active=prod`):
 
 | Lines | Setting | What It Changes Safely for Live Hosting |
@@ -163,51 +163,52 @@ Turned on whenever `SPRING_PROFILES_ACTIVE=prod` (or `-Dspring.profiles.active=p
 | `31–34` | `ADMIN_USERNAME` (`admin`), `ADMIN_EMAIL`, `app.admin.password=${ADMIN_PASSWORD}`, `app.admin.enforce-strong-password=true` | **`ADMIN_PASSWORD` has NO default value!** Also enforces strong password complexity (`PasswordPolicy`) so weak admin passwords refuse to boot online |
 | `37` | `app.seed.questions=${SEED_QUESTIONS:false}` | **Disabled in production by default (`false`)** so Cloud PostgreSQL starts empty and you upload your own questions using Admin Bank's CSV Template |
 | `40` | `app.cors.allowed-origins=${CORS_ALLOWED_ORIGINS:...}` | Must match your live frontend HTTPS URL (`https://<app>.vercel.app`) |
-| `43` | `BATTLE_DISCONNECT_GRACE_SECONDS:30` | Offline reconnect grace window (seconds) |
+| `43–44` | `BATTLE_DISCONNECT_GRACE_SECONDS:30`, `CLEANUP_INTERVAL_MS:900000` | Offline reconnect grace window (seconds) and background stale-room/session cleanup cadence (ms) |
 
 ---
 
 ## 5. App Entry Point & Security Firewall (`QuizRoyaleApplication` & `SecurityConfig`)
 
-### 5.1 [QuizRoyaleApplication.java](../backend/src/main/java/com/quizroyale/quiz_royale/QuizRoyaleApplication.java) (`Lines 1–13`)
-- Holds `@SpringBootApplication` (`Line 6`) and `SpringApplication.run(QuizRoyaleApplication.class, args)` (`Line 10`), kicking off component scanning and server boot.
+### 5.1 [QuizRoyaleApplication.java](../backend/src/main/java/com/quizroyale/quiz_royale/QuizRoyaleApplication.java) (`Lines 1–15`)
+- Holds `@SpringBootApplication` (`Line 7`), `@EnableScheduling` (`Line 8` — runs scheduled cleanup of expired Practice & Battle DB rows), and `SpringApplication.run(QuizRoyaleApplication.class, args)` (`Line 12`), kicking off component scanning and server boot.
 
-### 5.2 [SecurityConfig.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/SecurityConfig.java) (`Lines 1–160`) — Explained Part by Part
+### 5.2 [SecurityConfig.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/SecurityConfig.java) (`Lines 1–162`) — Explained Part by Part
 
 #### Fields & Constructor (`Lines 42–60`)
 - Takes `JwtService`, `UserRepository`, Jackson 3 `tools.jackson.databind.ObjectMapper` *(remember: Spring Boot 4.2 uses `tools.jackson...`, not older `com.fasterxml.jackson...`)*, and `@Value("${app.cors.allowed-origins:...}") String allowedOriginsRaw`.
 - Splits `allowedOriginsRaw` on commas, trims spaces, removes blanks, and saves a read-only `List<String> allowedOrigins`.
 
-#### Security Firewall Rules (`securityFilterChain`, `Lines 62–90`)
+#### Security Firewall Rules (`securityFilterChain`, `Lines 62–92`)
 1. **`.cors(cors -> cors.configurationSource(corsConfigurationSource()))` (`Line 65`):** Runs browser `CORS` permission checks **first** so Chrome's `OPTIONS` check passes before checking JWT tokens!
 2. **`.csrf(csrf -> csrf.disable())`, `.formLogin(disable)`, `.httpBasic(disable)` (`Lines 66–68`):** Turned off because our React app logs in via `Authorization: Bearer <token>` headers rather than browser cookies or Spring's built-in HTML login page.
 3. **`.sessionManagement(SessionCreationPolicy.STATELESS)` (`Lines 69–71`):** Tells Spring never to save login sessions (`HttpSession`) in server memory. Every request brings its own token.
-4. **`.exceptionHandling(...)` (`Lines 72–77`) + `writeJsonError(...)` (`Lines 92–101`):**
+4. **`.exceptionHandling(...)` (`Lines 72–77`) + `writeJsonError(...)` (`Lines 94–103`):**
    - When missing or expired token (`401`): sends `{ timestamp, status: 401, error: "Unauthorized", message: "Authentication required or token expired" }`.
    - When a `PLAYER` tries an `ADMIN` URL (`403`): sends `{ timestamp, status: 403, error: "Forbidden", message: "Access denied: insufficient permissions" }`.
-5. **`.authorizeHttpRequests(...)` (`Lines 78–86`, checked top-to-bottom!):**
-   - `"/api/auth/**"` (`Line 79`) → `.permitAll()` (`/health`, `/register`, `/login`)
-   - `"/ws/**"` (`Line 81`) → `.permitAll()` *(HTTP WebSocket door only; STOMP `CONNECT` enforces JWT inside `WebSocketConfig`)*
-   - `"/api/admin/**"` (`Line 82`) → `.hasRole("ADMIN")` *(requires `ROLE_ADMIN`)*
-   - `"/api/users/me"` (`Line 83`) → `.authenticated()` *(**must** sit above Line 84 so regular `PLAYER` accounts can fetch their own profile instead of getting blocked by `/api/users/**`!)*
-   - `"/api/users/**"` (`Line 84`) → `.hasRole("ADMIN")`
-   - `.anyRequest().authenticated()` (`Line 85`)
-6. **`.addFilterBefore(new JwtAuthenticationFilter(), UsernamePasswordAuthenticationFilter.class)` (`Line 87`):** Inserts our token-checking filter into the security pipeline. *(Created with `new` instead of `@Component` so Tomcat doesn't register it a second time outside Spring Security and check every token twice!)*
+5. **`.authorizeHttpRequests(...)` (`Lines 78–88`, checked top-to-bottom!):**
+   - `"/api/auth/health"`, `"/api/auth/register"`, `"/api/auth/login"` (`Line 79`) → `.permitAll()`
+   - `"/api/auth/logout"` (`Line 80`) → `.authenticated()` *(must sit above Line 81 so logout cleanup requires a valid JWT!)*
+   - `"/ws/**"` (`Line 83`) → `.permitAll()` *(HTTP WebSocket door only; STOMP `CONNECT` enforces JWT inside `WebSocketConfig`)*
+   - `"/api/admin/**"` (`Line 84`) → `.hasRole("ADMIN")` *(requires `ROLE_ADMIN`)*
+   - `"/api/users/me"` (`Line 85`) → `.authenticated()` *(**must** sit above Line 86 so regular `PLAYER` accounts can fetch their own profile instead of getting blocked by `/api/users/**`!)*
+   - `"/api/users/**"` (`Line 86`) → `.hasRole("ADMIN")`
+   - `.anyRequest().authenticated()` (`Line 87`)
+6. **`.addFilterBefore(new JwtAuthenticationFilter(), UsernamePasswordAuthenticationFilter.class)` (`Line 89`):** Inserts our token-checking filter into the security pipeline. *(Created with `new` instead of `@Component` so Tomcat doesn't register it a second time outside Spring Security and check every token twice!)*
 
-#### Cross-Domain Permission (`corsConfigurationSource`, `Lines 103–114`) & Password Scrambler (`Lines 116–119`)
-- `config.setAllowedOriginPatterns(allowedOrigins)` (`Line 106` — using `AllowedOriginPatterns` prevents a Spring startup crash when `allowCredentials(true)` is also set!).
+#### Cross-Domain Permission (`corsConfigurationSource`, `Lines 105–116`) & Password Scrambler (`Lines 118–121`)
+- `config.setAllowedOriginPatterns(allowedOrigins)` (`Line 108` — using `AllowedOriginPatterns` prevents a Spring startup crash when `allowCredentials(true)` is also set!).
 - Allows methods `GET, POST, PUT, PATCH, DELETE, OPTIONS` and headers `Authorization, Content-Type`, with `allowCredentials(true)`.
-- `passwordEncoder()` (`Lines 116–119`): creates `BCryptPasswordEncoder`.
+- `passwordEncoder()` (`Lines 118–121`): creates `BCryptPasswordEncoder`.
 
-#### What `JwtAuthenticationFilter` Does (`Lines 121–159`)
+#### What `JwtAuthenticationFilter` Does (`Lines 123–161`)
 Extends `OncePerRequestFilter` (runs once per request):
-1. **Lines `130–135`:** Looks for `"Authorization"` header. If empty or doesn't start with `"Bearer "`, lets the request keep going without setting a user (`permitAll` routes like login still succeed; protected routes hit `401` later).
-2. **Lines `137–138`:** Cuts off `"Bearer "` (`substring(7)`) and calls `jwtService.extractUsernameIfValid(token)`.
-3. **Lines `140–155`:** If a valid username came back and no user is attached to this request yet (`SecurityContextHolder.getContext().getAuthentication() == null`):
+1. **Lines `132–137`:** Looks for `"Authorization"` header. If empty or doesn't start with `"Bearer "`, lets the request keep going without setting a user (`permitAll` routes like login still succeed; protected routes hit `401` later).
+2. **Lines `139–140`:** Cuts off `"Bearer "` (`substring(7)`) and calls `jwtService.extractUsernameIfValid(token)`.
+3. **Lines `142–157`:** If a valid username came back and no user is attached to this request yet (`SecurityContextHolder.getContext().getAuthentication() == null`):
    - Looks up `User` in SQL (`userRepository.findByUsername(username).orElse(null)`). If deleted/missing, safely leaves unauthenticated.
    - Wraps `user` (our `Principal`) + `SimpleGrantedAuthority("ROLE_" + user.getRole().name())` into `UsernamePasswordAuthenticationToken`.
-   - Saves IP/session details (`WebAuthenticationDetailsSource`) and puts it in `SecurityContextHolder` (`Line 153`).
-4. **Line `157`:** Continues to the Controller, where `@AuthenticationPrincipal User` receives that `User` automatically!
+   - Saves IP/session details (`WebAuthenticationDetailsSource`) and puts it in `SecurityContextHolder` (`Line 155`).
+4. **Line `159`:** Continues to the Controller, where `@AuthenticationPrincipal User` receives that `User` automatically!
 
 ```mermaid
 flowchart LR
@@ -319,26 +320,26 @@ sequenceDiagram
    - **Layer 4 (Production startup guard):** [DataInitializer.java#L33-L37](../backend/src/main/java/com/quizroyale/quiz_royale/config/DataInitializer.java#L33-L37) checks `PasswordPolicy.isStrong(adminPassword)` when `app.admin.enforce-strong-password=true` (`prod` profile), refusing to boot if a weak `ADMIN_PASSWORD` was configured.
 3. `@Valid` also checks email format and username `3–50` chars. Any validation failure returns HTTP `400` with per-field `errors` JSON via `GlobalExceptionHandler`.
 4. `UserService` trims `username` (keeping case as typed) and lowercases `email`, checks if email or username already exists (`409 Conflict`), scrambles password with `BCryptPasswordEncoder` (register) or compares via `passwordEncoder.matches(...)` (login -> `401` on mismatch; optional `expectedRole` tab mismatch -> `403`), generates a `24h` JWT, and returns `AuthResponse`.
-5. React's `AuthContext` saves `token` in `localStorage['qr_jwt_token']`. On browser refresh, `AuthContext` calls `GET /api/users/me` — if `401` returns, `services/api.ts` logs the user out cleanly.
+5. React's `AuthContext` saves `token` in `localStorage['qr_jwt_token']`. On browser refresh, `AuthContext` drops expired local tokens immediately (`isTokenExpired`) and verifies active tokens with `GET /api/users/me` (`401` signs out cleanly). Clicking Sign out calls `POST /api/auth/logout` (cleaning Practice/finished Battle DB rows) and clears browser `seenQuestions` IDs.
 
 ### Flow B: Solo Practice Session
-1. Browser posts `POST /api/practice/start` with JWT. `JwtAuthenticationFilter` loads `User` so `@AuthenticationPrincipal User` receives the caller.
-2. `PracticeService.startSession` (`@Transactional`) checks enough matching questions exist (`400` if too few), prioritizes unseen questions first (`findSeenQuestionTimestampsByUserId` + `QuestionService.selectQuestionsPrioritizingUnseen`) before falling back to oldest-seen ones, copies chosen questions into `practice_questions` snapshot rows (no FK to `questions`), sets one whole-session `sessionDeadline` if `TIMED` (`30s`–`30m`, default `180s`), and returns `PracticeSessionResponse` with `score: 0`, `review: []`, `correctOption: null`, `explanation: null`, and spoiler-free `questions[]`. `PracticeSessionRepository.findById` uses `@EntityGraph(attributePaths = {"user", "questions"})` to fetch session, owner, and questions in one SQL query.
+1. Browser sends `POST /api/practice/start` with JWT (and client-tracked `excludeQuestionIds` from `seenQuestions.ts`). `JwtAuthenticationFilter` loads `User` so `@AuthenticationPrincipal User` receives the caller.
+2. `PracticeService.startSession` (`@Transactional`) clears any prior `COMPLETED` sessions owned by that user, checks enough matching questions exist (`400` if too few), selects unseen questions randomly first (`QuestionService.selectQuestionsWithExclusions`) before wrapping randomly once exhausted, copies chosen questions into `practice_questions` snapshot rows (no FK to `questions`), sets one whole-session `sessionDeadline` if `TIMED` (`30s`–`30m`, default `180s`), and returns `PracticeSessionResponse` with `score: 0`, `review: []`, `correctOption: null`, `explanation: null`, and spoiler-free `questions[]` (`questionId` included for client seen-tracking). `PracticeSessionRepository.findById` uses `@EntityGraph(attributePaths = {"user", "questions"})` to fetch session, owner, and questions in one SQL query.
 3. React updates the continuous `mm:ss` countdown every `250ms` via `new Date(sessionDeadline).getTime() - Date.now()`. During active practice, picking `A–D` / `1–4` toggles your local choice freely (`0ms`, zero auto-lock or spoiler reveal); pressing `Enter` or clicking **`Next Question`** locks that question locally and jumps immediately (`0ms`) onto `questions[]` while `useSerializedStepQueue` records `POST /api/practice/{sessionId}/next` (`{"selectedOption": "..."}`) sequentially in the background (**`Finish & View Review`** waits for queued saves before unlocking review).
-4. Once you finish the final question (or when `Instant.now().isAfter(sessionDeadline)` expires and `getSession` / `nextQuestion` runs), `PracticeService` marks any remaining unanswered questions `timedOut = true` and flips `status = COMPLETED`, unlocking your final score, accuracy %, right/wrong/time-expired badges, and full `review[]` explanations! *(Full trace in [06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md § Part 1](06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md#part-1--how-solo-practice-works-in-real-time).)*
+4. Once you finish the final question (or when `Instant.now().isAfter(sessionDeadline)` expires and `getSession` / `nextQuestion` runs), `PracticeService` marks any remaining unanswered questions `timedOut = true` and flips `status = COMPLETED`, unlocking your final score, accuracy %, right/wrong/time-expired badges, and full `review[]` explanations! *(When the user later starts another session, clicks Logout, or hits the background `@Scheduled` TTL sweep, those finished rows clean out automatically while `user_category_stats` preserves lifetime totals. Full trace in [06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md § Part 1](06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md#part-1--how-solo-practice-works-in-real-time).)*
 
 ### Flow C: Live Multiplayer Battle Engine (`BattleService`)
 1. **Lobby Setup (REST):** Host calls `POST /api/battle/rooms` (generates a 6-character code avoiding lookalikes `0/O/1/I`, creates `BattleParticipant` with `host=true, ready=true`). Guests join via `POST /api/battle/rooms/{code}/join`.
 2. **Connecting WebSockets & Recovering State:** Players connect `/ws`, send STOMP `CONNECT` (`Authorization: Bearer <jwt>`), listen to `/topic/room/{code}`, `/user/queue/battle`, and `/user/queue/errors`, and automatically call `battleApi.joinRoom(code)` whenever `wsStatus === 'connected'` so any missed screen updates restore right away.
 3. **Host Start & Safe Room Locking:**
-   - Guests toggle Ready (`/app/room/{code}/ready`); Host clicks Start (`/app/room/{code}/start`).
+   - Guests toggle Ready (`/app/room/{code}/ready`); Host clicks Start (`/app/room/{code}/start` with optional `{ excludeQuestionIds }`).
    - Every room edit grabs `synchronized (lockFor(code))` (one of `256` per-room lock objects via `Math.floorMod(code.hashCode(), 256)`), runs SQL inside `TransactionTemplate` so DB commits *before* releasing the lock, and only *then* sends STOMP broadcasts (`publishEvents`) and sets timers so nobody reacts to unsaved DB rows.
 4. **Local Toggling, 1-Step Self-Paced `Next` & Whole-Battle Timer:**
    - Selecting `A–D` / `1–4` stays purely local in React with **zero auto-locking** and **zero per-click network sends**, so players can switch choices freely at `0ms`.
-   - Clicking **`Next Question`** / **`Finish Battle`** (or pressing `Enter`) locks that question locally and moves the UI immediately (`0ms` on non-final questions) onto spoiler-free `questions[]` while `useSerializedStepQueue` calls `POST /api/battle/rooms/{code}/next` (`{"selectedOption": "..."}` via `BattleNextRequest`) sequentially in the background — recording + locking the pick and advancing only the caller (`BattleWebSocketController.submitAnswer` at `/app/room/{code}/answer`, without `@Valid`, remains supported for legacy 2-step callers). When starting, `BattleService.startMatch` likewise prioritizes questions unseen by any participant (`findSeenQuestionTimestampsByParticipantIds`) to avoid back-to-back match repeats.
+   - Clicking **`Next Question`** / **`Finish Battle`** (or pressing `Enter`) locks that question locally and moves the UI immediately (`0ms` on non-final questions) onto spoiler-free `questions[]` while `useSerializedStepQueue` calls `POST /api/battle/rooms/{code}/next` (`{"selectedOption": "..."}` via `BattleNextRequest`) sequentially in the background — recording + locking the pick and advancing only the caller (`BattleWebSocketController.submitAnswer` at `/app/room/{code}/answer`, without `@Valid`, remains supported for legacy 2-step callers). When starting, `BattleService.startMatch` likewise passes optional `excludeQuestionIds` to `QuestionService.selectQuestionsWithExclusions` so unseen questions appear first before wrapping randomly once exhausted.
    - Right answers earn flat **`100`** pts (`0` on wrong), but live `score`, `correctAnswers`, right answers, and explanations remain **hidden** until `MATCH_COMPLETED` so nobody gets mid-battle spoilers.
    - Players **never auto-advance** on option click and cannot go back once `Next` locks a question — each player moves at their own pace (up to `50` questions).
-   - Meanwhile, one continuous battle timer (`durationSeconds`: `30s`, `1m`, `3m`, `5m`, `10m`, or `30m`) keeps ticking on the server (`matchDeadline`). If time hits `0`, `ScheduledExecutorService` runs `completeMatchByTimeout` to finalize and rank every player immediately (`score DESC`, `totalResponseTimeMs ASC`, `joinedAt ASC`) regardless of whether they finished all questions or got stuck on Question 1 (or if all **connected** players click `Next` past their last question early, the match completes right away!).
+   - Meanwhile, one continuous battle timer (`durationSeconds`: `30s`, `1m`, `3m`, `5m`, `10m`, or `30m`) keeps ticking on the server (`matchDeadline`). If time hits `0`, `ScheduledExecutorService` runs `completeMatchByTimeout` to finalize and rank every player immediately (`score DESC`, `totalResponseTimeMs ASC`, `joinedAt ASC`) regardless of whether they finished all questions or got stuck on Question 1 (or if all **connected** players click `Next` past their last question early, the match completes right away!). Once finished, clicking **Back to Hub** / **Leave** (or `@Scheduled` TTL sweep) deletes finished rooms + answers once all connected viewers exit so PostgreSQL never accumulates old match copies.
 5. **Multiple Tabs & 30s Reconnect Window:** `SessionConnectedEvent` and `SessionDisconnectEvent` keep track of each user's open WebSocket tab IDs (`userActiveSessions`). Only closing a player's **last** open tab starts the `30s` grace timer. *(Full walkthrough + 2-player & 4-player examples in [06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md](06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md).)*
 
 ---
@@ -358,7 +359,7 @@ Both **automatic startup seeding** and **admin bulk CSV uploads** run through th
    - **Saving & using `ADMIN`:** If missing, it scrambles the password with `BCryptPasswordEncoder` (including a random per-user `salt`) and saves a `User` row with `User.Role.ADMIN`. When you sign in via the normal login form (`POST /api/auth/login`), `JwtService` embeds `"role": "ADMIN"` in your token so the React `Navbar` shows **Admin Bank** and Spring Security unlocks `/api/admin/**` endpoints (regular `PLAYER` tokens get `403 Forbidden`).
 2. **Local-Only CSV Starter Seed (`Lines 28, 41–48`):**
    - Reads `@Value("${app.seed.questions:true}") boolean seedQuestions` and checks `if (seedQuestions && questionRepository.count() == 0)`.
-   - **Local Dev (`application.properties` has `app.seed.questions=true`):** Since H2 (`ddl-auto=create-drop`) starts empty on every local restart, `DataInitializer` loads all `200` starter CS questions from `classpath:data/questions-seed.csv` (`DSA=30, JAVA=30, PYTHON=20, CPP=20, OOPS=20, DBMS=20, OPERATING_SYSTEMS=20, COMPUTER_NETWORKS=20, SYSTEM_DESIGN=20`) into `questionImportService.importFromStream(stream)` for instant testing.
+   - **Local Dev (`application.properties` has `app.seed.questions=true`):** Since H2 (`ddl-auto=create-drop`) starts empty on every local restart, `DataInitializer` loads all `450` starter CS questions from `classpath:data/questions-seed.csv` (`50` each across all `9` categories: `DSA, JAVA, PYTHON, CPP, OOPS, DBMS, OPERATING_SYSTEMS, COMPUTER_NETWORKS, SYSTEM_DESIGN`) into `questionImportService.importFromStream(stream)` for instant testing.
    - **Production (`application-prod.properties` has `app.seed.questions=${SEED_QUESTIONS:false}`):** Defaults to **`false`** so live Cloud PostgreSQL starts clean (`0` questions), letting you sign in as `ADMIN`, download the CSV Template from **Admin Bank**, and upload your own custom questions! *(You can still turn `SEED_QUESTIONS=true` on temporarily if you ever want the starter bank online.)*
 
 ### 9.2 Admin Bulk CSV Upload Pipeline (Browser to Database)

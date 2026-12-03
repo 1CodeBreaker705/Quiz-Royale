@@ -48,6 +48,9 @@ class AuthAndUserIntegrationTest {
         mockMvc.perform(get("/api/auth/health"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("UP"));
+
+        mockMvc.perform(post("/api/auth/logout"))
+                .andExpect(status().isUnauthorized());
     }
 
     @Test

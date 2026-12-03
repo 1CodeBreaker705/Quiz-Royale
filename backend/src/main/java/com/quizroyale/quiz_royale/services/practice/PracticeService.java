@@ -14,10 +14,12 @@ import com.quizroyale.quiz_royale.repositories.practice.PracticeSessionRepositor
 import com.quizroyale.quiz_royale.repositories.practice.UserCategoryStatsRepository;
 import com.quizroyale.quiz_royale.services.question.QuestionService;
 import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 
@@ -25,6 +27,8 @@ import java.util.*;
 public class PracticeService {
 
     private static final int DEFAULT_DURATION_SECONDS = 180;
+    private static final Duration COMPLETED_SESSION_TTL = Duration.ofMinutes(60);
+    private static final Duration ABANDONED_SESSION_TTL = Duration.ofMinutes(120);
 
     private final PracticeSessionRepository practiceSessionRepository;
     private final QuestionService questionService;
@@ -55,13 +59,17 @@ public class PracticeService {
             );
         }
 
-        Map<Long, Instant> lastSeen = QuestionService.toLastSeenMap(
-                practiceSessionRepository.findSeenQuestionTimestampsByUserId(currentUser.getId())
+        List<PracticeSession> finishedSessions = practiceSessionRepository.findByUserIdAndStatus(
+                currentUser.getId(), PracticeStatus.COMPLETED
         );
-        List<Question> selected = QuestionService.selectQuestionsPrioritizingUnseen(
+        if (!finishedSessions.isEmpty()) {
+            practiceSessionRepository.deleteAll(finishedSessions);
+        }
+
+        List<Question> selected = QuestionService.selectQuestionsWithExclusions(
                 matchingQuestions,
                 request.questionCount(),
-                lastSeen
+                request.excludeQuestionIds()
         );
 
         Integer durationSeconds = null;
@@ -270,6 +278,40 @@ public class PracticeService {
         session.setStatus(PracticeStatus.COMPLETED);
         session.setCompletedAt(now);
         session.setSessionDeadline(null);
+    }
+
+    @Transactional
+    public void cleanupSessionsOnLogout(Long userId) {
+        if (userId == null) {
+            return;
+        }
+        List<PracticeSession> sessions = practiceSessionRepository.findByUserId(userId);
+        if (!sessions.isEmpty()) {
+            practiceSessionRepository.deleteAll(sessions);
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${app.cleanup.interval-ms:900000}")
+    @Transactional
+    public void cleanupStalePracticeSessions() {
+        cleanupStaleSessions(Instant.now());
+    }
+
+    int cleanupStaleSessions(Instant now) {
+        Instant completedCutoff = now.minus(COMPLETED_SESSION_TTL);
+        Instant abandonedCutoff = now.minus(ABANDONED_SESSION_TTL);
+        List<PracticeSession> stale = practiceSessionRepository.findStaleSessions(
+                PracticeStatus.COMPLETED,
+                PracticeStatus.IN_PROGRESS,
+                PracticeMode.TIMED,
+                completedCutoff,
+                abandonedCutoff
+        );
+        if (stale.isEmpty()) {
+            return 0;
+        }
+        practiceSessionRepository.deleteAll(stale);
+        return stale.size();
     }
 
     private void recordCategoryAttempt(User user, Category category, boolean isCorrect) {

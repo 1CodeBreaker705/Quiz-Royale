@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { authApi, getStoredToken, onUnauthorized, setStoredToken } from '../services/api';
+import { clearSeenQuestionIds } from '../services/seenQuestions';
 import type { UserResponse, UserRole } from '../types/api';
 
 interface AuthContextValue {
@@ -31,6 +32,7 @@ function readValidStoredToken(): string | null {
   if (!saved) return null;
   if (isTokenExpired(saved)) {
     setStoredToken(null);
+    clearSeenQuestionIds();
     return null;
   }
   return saved;
@@ -42,6 +44,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState<boolean>(() => Boolean(readValidStoredToken()));
 
   const logout = useCallback(() => {
+    const activeToken = getStoredToken();
+    if (activeToken && !isTokenExpired(activeToken)) {
+      authApi.logout().catch(() => {});
+    }
+    clearSeenQuestionIds();
     setStoredToken(null);
     setToken(null);
     setUser(null);

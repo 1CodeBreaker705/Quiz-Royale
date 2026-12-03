@@ -76,6 +76,8 @@ public class SecurityConfig {
                         writeJsonError(response, HttpStatus.FORBIDDEN, "Access denied: insufficient permissions"))
             )
             .authorizeHttpRequests(auth -> auth
+                .requestMatchers("/api/auth/health", "/api/auth/register", "/api/auth/login").permitAll()
+                .requestMatchers("/api/auth/logout").authenticated()
                 .requestMatchers("/api/auth/**").permitAll()
                 // Allow initial HTTP WebSocket upgrade handshake; STOMP CONNECT enforces JWT via WebSocketConfig
                 .requestMatchers("/ws/**").permitAll()

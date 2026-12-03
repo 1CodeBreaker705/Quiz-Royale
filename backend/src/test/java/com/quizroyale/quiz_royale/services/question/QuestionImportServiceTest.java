@@ -34,7 +34,7 @@ class QuestionImportServiceTest {
     }
 
     @Test
-    void importSeedCsv_importsExact200QuestionsWithExactCategoryCounts() throws Exception {
+    void importSeedCsv_importsExact450QuestionsWith50PerCategory() throws Exception {
         ClassPathResource seedFile = new ClassPathResource("data/questions-seed.csv");
 
         CsvImportResponse report;
@@ -42,29 +42,23 @@ class QuestionImportServiceTest {
             report = importService.importFromStream(stream);
         }
 
-        assertThat(report.totalRows()).isEqualTo(200);
-        assertThat(report.importedCount()).isEqualTo(200);
+        assertThat(report.totalRows()).isEqualTo(450);
+        assertThat(report.importedCount()).isEqualTo(450);
         assertThat(report.duplicateCount()).isZero();
         assertThat(report.invalidCount()).isZero();
 
-        assertThat(questionRepository.count()).isEqualTo(200);
-        assertThat(questionRepository.countByCategory(Category.DSA)).isEqualTo(30);
-        assertThat(questionRepository.countByCategory(Category.JAVA)).isEqualTo(30);
-        assertThat(questionRepository.countByCategory(Category.PYTHON)).isEqualTo(20);
-        assertThat(questionRepository.countByCategory(Category.CPP)).isEqualTo(20);
-        assertThat(questionRepository.countByCategory(Category.OOPS)).isEqualTo(20);
-        assertThat(questionRepository.countByCategory(Category.DBMS)).isEqualTo(20);
-        assertThat(questionRepository.countByCategory(Category.OPERATING_SYSTEMS)).isEqualTo(20);
-        assertThat(questionRepository.countByCategory(Category.COMPUTER_NETWORKS)).isEqualTo(20);
-        assertThat(questionRepository.countByCategory(Category.SYSTEM_DESIGN)).isEqualTo(20);
+        assertThat(questionRepository.count()).isEqualTo(450);
+        for (Category category : Category.values()) {
+            assertThat(questionRepository.countByCategory(category)).isEqualTo(50);
+        }
 
         CsvImportResponse secondRun;
         try (InputStream stream = seedFile.getInputStream()) {
             secondRun = importService.importFromStream(stream);
         }
         assertThat(secondRun.importedCount()).isZero();
-        assertThat(secondRun.duplicateCount()).isEqualTo(200);
-        assertThat(questionRepository.count()).isEqualTo(200);
+        assertThat(secondRun.duplicateCount()).isEqualTo(450);
+        assertThat(questionRepository.count()).isEqualTo(450);
     }
 
     @Test

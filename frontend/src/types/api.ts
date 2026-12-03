@@ -80,6 +80,7 @@ export interface CsvImportResponse {
 
 export interface PracticeQuestionView {
   questionNumber: number;
+  questionId?: number;
   questionText: string;
   optionA: string;
   optionB: string;
@@ -148,6 +149,7 @@ export interface BattleLeaderboardEntry {
 
 export interface BattleQuestionView {
   questionNumber: number;
+  questionId?: number;
   totalQuestions: number;
   questionText: string;
   optionA: string;

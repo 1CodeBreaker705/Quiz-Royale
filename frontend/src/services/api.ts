@@ -90,6 +90,7 @@ export const authApi = {
     apiFetch<AuthResponse>('/api/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
   login: (payload: { usernameOrEmail: string; password: string; expectedRole?: UserRole }) =>
     apiFetch<AuthResponse>('/api/auth/login', { method: 'POST', body: JSON.stringify(payload) }),
+  logout: () => apiFetch<void>('/api/auth/logout', { method: 'POST' }),
   me: () => apiFetch<UserResponse>('/api/users/me'),
 };
 
@@ -121,6 +122,7 @@ export const practiceApi = {
     questionCount: number;
     mode: PracticeMode;
     durationSeconds: number | null;
+    excludeQuestionIds?: number[];
   }) => apiFetch<PracticeSessionResponse>('/api/practice/start', { method: 'POST', body: JSON.stringify(payload) }),
   getSession: (sessionId: number) => apiFetch<PracticeSessionResponse>(`/api/practice/${sessionId}`),
   submitAnswer: (sessionId: number, selectedOption: OptionChoice) =>
@@ -155,8 +157,11 @@ export const battleApi = {
       method: 'POST',
       body: JSON.stringify({ ready }),
     }),
-  startMatch: (roomCode: string) =>
-    apiFetch<BattleRoomStateResponse>(`/api/battle/rooms/${roomCode}/start`, { method: 'POST' }),
+  startMatch: (roomCode: string, excludeQuestionIds?: number[]) =>
+    apiFetch<BattleRoomStateResponse>(`/api/battle/rooms/${roomCode}/start`, {
+      method: 'POST',
+      body: excludeQuestionIds?.length ? JSON.stringify({ excludeQuestionIds }) : undefined,
+    }),
   nextQuestion: (roomCode: string, selectedOption?: OptionChoice) =>
     apiFetch<BattleRoomStateResponse>(`/api/battle/rooms/${roomCode}/next`, {
       method: 'POST',

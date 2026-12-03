@@ -7,6 +7,8 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -27,6 +29,32 @@ public interface BattleRoomRepository extends JpaRepository<BattleRoom, Long> {
     List<BattleRoom> findJoinableOrActiveRoomsForUser(
             @Param("userId") Long userId,
             @Param("waitingStatus") RoomStatus waitingStatus,
+            @Param("inProgressStatus") RoomStatus inProgressStatus
+    );
+
+    @Query("""
+            SELECT DISTINCT r FROM BattleRoom r
+            JOIN r.participants p
+            WHERE p.user.id = :userId
+              AND r.status IN :statuses
+            """)
+    List<BattleRoom> findRoomsByParticipantUserIdAndStatusIn(
+            @Param("userId") Long userId,
+            @Param("statuses") Collection<RoomStatus> statuses
+    );
+
+    @Query("""
+            SELECT r FROM BattleRoom r
+            WHERE (r.status IN :finishedStatuses
+                   AND (r.completedAt < :finishedCutoff OR (r.completedAt IS NULL AND r.createdAt < :finishedCutoff)))
+               OR (r.status = :waitingStatus AND r.createdAt < :waitingCutoff)
+               OR (r.status = :inProgressStatus AND r.matchDeadline IS NOT NULL AND r.matchDeadline < :finishedCutoff)
+            """)
+    List<BattleRoom> findStaleRooms(
+            @Param("finishedStatuses") Collection<RoomStatus> finishedStatuses,
+            @Param("finishedCutoff") Instant finishedCutoff,
+            @Param("waitingStatus") RoomStatus waitingStatus,
+            @Param("waitingCutoff") Instant waitingCutoff,
             @Param("inProgressStatus") RoomStatus inProgressStatus
     );
 }

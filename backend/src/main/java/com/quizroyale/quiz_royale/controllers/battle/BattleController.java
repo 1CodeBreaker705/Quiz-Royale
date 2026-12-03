@@ -4,6 +4,7 @@ import com.quizroyale.quiz_royale.dto.battle.BattleNextRequest;
 import com.quizroyale.quiz_royale.dto.battle.BattleRoomStateResponse;
 import com.quizroyale.quiz_royale.dto.battle.CreateRoomRequest;
 import com.quizroyale.quiz_royale.dto.battle.ReadyToggleRequest;
+import com.quizroyale.quiz_royale.dto.battle.StartBattleRequest;
 import com.quizroyale.quiz_royale.entities.user.User;
 import com.quizroyale.quiz_royale.services.battle.BattleService;
 import jakarta.validation.Valid;
@@ -74,9 +75,14 @@ public class BattleController {
     @PostMapping("/{roomCode}/start")
     public ResponseEntity<BattleRoomStateResponse> startMatch(
             @AuthenticationPrincipal User currentUser,
-            @PathVariable String roomCode
+            @PathVariable String roomCode,
+            @Valid @RequestBody(required = false) StartBattleRequest request
     ) {
-        return ResponseEntity.ok(battleService.startMatch(currentUser.getUsername(), roomCode));
+        return ResponseEntity.ok(battleService.startMatch(
+                currentUser.getUsername(),
+                roomCode,
+                request != null ? request.excludeQuestionIds() : null
+        ));
     }
 
     @PostMapping("/{roomCode}/next")

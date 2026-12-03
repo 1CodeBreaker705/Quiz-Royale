@@ -265,12 +265,18 @@ public class UserService {
     }
 }
 
-// 3. Controller asks for UserService -> Spring passes the single shared UserService
+// 3. Controller asks for UserService -> Spring passes shared services
 @RestController
 @RequestMapping("/api/auth")
 public class AuthController {
     private final UserService userService;
-    public AuthController(UserService userService) { this.userService = userService; }
+    private final PracticeService practiceService;
+    private final BattleService battleService;
+    public AuthController(UserService userService, PracticeService practiceService, BattleService battleService) {
+        this.userService = userService;
+        this.practiceService = practiceService;
+        this.battleService = battleService;
+    }
 }
 ```
 
@@ -295,7 +301,7 @@ PracticeController ──> [Spring Wrapper: open DB transaction] ──> Practic
    Instead, `BattleService` calls `transactionTemplate.execute(...)` **inside** the `synchronized` block so the SQL commit finishes *while the lock is still held*, and only then sends STOMP WebSocket broadcasts (`publishEvents`).
 
 ### 4.4 Why `JwtAuthenticationFilter` Is Created With `new` Instead of `@Component`
-Inside [SecurityConfig.java Line 87 & 121](../backend/src/main/java/com/quizroyale/quiz_royale/config/SecurityConfig.java#L87-L125), `JwtAuthenticationFilter` is created directly with `.addFilterBefore(new JwtAuthenticationFilter(), ...)`. If you added `@Component` on a filter extending `OncePerRequestFilter`, Spring Boot would register it globally on Tomcat **and** inside `SecurityFilterChain`, causing every request's JWT check to run twice!
+Inside [SecurityConfig.java Line 89 & 123](../backend/src/main/java/com/quizroyale/quiz_royale/config/SecurityConfig.java#L89-L127), `JwtAuthenticationFilter` is created directly with `.addFilterBefore(new JwtAuthenticationFilter(), ...)`. If you added `@Component` on a filter extending `OncePerRequestFilter`, Spring Boot would register it globally on Tomcat **and** inside `SecurityFilterChain`, causing every request's JWT check to run twice!
 
 ### 4.5 Backend Folder Layout (`backend/src/main/java/com/quizroyale/quiz_royale/`)
 
@@ -307,7 +313,7 @@ com.quizroyale.quiz_royale/
 │   ├── PostgresUrlNormalizer.java  # Converts postgres:// or jdbc:postgresql://user:pass@ into clean JDBC URLs
 │   ├── SecurityConfig.java         # Who can access which URL, CORS, BCrypt, JWT check
 │   ├── WebSocketConfig.java        # /ws connection door, broadcast/private queues, JWT check
-│   ├── DataInitializer.java        # Startup seed: default admin + 200 starter CSV questions
+│   ├── DataInitializer.java        # Startup seed: default admin + 450 starter CSV questions
 │   └── GlobalExceptionHandler.java # Turns Java errors into clean JSON error responses
 ├── controllers/                    # 8 HTTP REST & live STOMP entry doors
 │   ├── user/        AuthController, UserController
@@ -315,7 +321,7 @@ com.quizroyale.quiz_royale/
 │   ├── practice/    PracticeController
 │   ├── battle/      BattleController, BattleWebSocketController
 │   └── websocket/   WebSocketPingController
-├── dto/                            # 26 read-only Java record request/response shapes
+├── dto/                            # 27 read-only Java record request/response shapes
 ├── entities/                       # 9 SQL table classes (@Entity)
 ├── repositories/                   # 8 Spring Data JPA SQL query interfaces
 └── services/                       # 7 files: 6 Spring @Service classes + PasswordPolicy helper
@@ -400,15 +406,15 @@ When a solo practice session or live battle starts, Quiz Royale **copies** `ques
 
 ## 6. How Logins, Tokens (`JWT`), Permissions & Browser Security (`CORS`) Work
 
-### 6.1 Every Incoming HTTP Request Goes Through These Steps ([SecurityConfig.java#L62-L159](../backend/src/main/java/com/quizroyale/quiz_royale/config/SecurityConfig.java#L62-L159))
+### 6.1 Every Incoming HTTP Request Goes Through These Steps ([SecurityConfig.java#L63-L161](../backend/src/main/java/com/quizroyale/quiz_royale/config/SecurityConfig.java#L63-L161))
 If you know Express middleware (`app.use(cors())` → `verifyJwt` → `requireRole` → routes → error handler), Spring Security runs in the exact same order:
 
 ```mermaid
 flowchart LR
-    REQ["HTTP Request<br/>Authorization: Bearer eyJ..."] --> CORS["1. CorsConfigurationSource<br/>SecurityConfig L103-114"]
-    CORS --> JWT["2. JwtAuthenticationFilter<br/>SecurityConfig L121-159"]
-    JWT --> AUTH["3. authorizeHttpRequests<br/>SecurityConfig L78-86"]
-    AUTH -- "401 / 403" --> ERR1["writeJsonError() L92-101"]
+    REQ["HTTP Request<br/>Authorization: Bearer eyJ..."] --> CORS["1. CorsConfigurationSource<br/>SecurityConfig L105-116"]
+    CORS --> JWT["2. JwtAuthenticationFilter<br/>SecurityConfig L123-161"]
+    JWT --> AUTH["3. authorizeHttpRequests<br/>SecurityConfig L78-88"]
+    AUTH -- "401 / 403" --> ERR1["writeJsonError() L94-103"]
     AUTH -- Allowed --> DS["4. Controller Method"]
     DS --> VAL["5. @Valid Validation"]
     VAL -- Fails rules --> GEH["GlobalExceptionHandler -> 400 JSON"]
@@ -440,7 +446,7 @@ What happens step by step when React calls `POST /api/practice/start`:
 |---|---|
 | `200 OK` | `login`, `/api/users/me`, `/api/questions/categories`, practice answer/next/get/stats, battle join/ready/start/cancel/get/list, CSV import |
 | `201 Created` | `register`, admin create question, start practice, create battle room |
-| `204 No Content` | Admin delete question, leave battle room |
+| `204 No Content` | Logout (`POST /api/auth/logout`), admin delete question, leave battle room |
 | `400 Bad Request` | `@Valid` field errors (`errors` map), bad JSON/enum, insufficient bank questions, `<2` players or unready players on start |
 | `401 Unauthorized` | Missing/expired/tampered JWT or wrong password on login |
 | `403 Forbidden` | `PLAYER` calls `/api/admin/**` or `/api/users`, reading someone else's practice session, peeking into an active/finished battle you are not in |
@@ -534,12 +540,12 @@ Client SEND /app/room/K7M2P9/answer
 ## 8. Full Story From Button Click to Database (Startup → Login → Practice → Battle)
 
 1. **Backend Startup (`QuizRoyaleApplication` → `DataInitializer`):**
-   `DatabaseUrlConfig` (`PostgresUrlNormalizer`) normalizes any `postgresql://` / `jdbc:postgresql://user:pass@...` URL first → HikariCP connects (`H2` memory DB locally, `PostgreSQL` in `prod`) → Hibernate builds the 9 SQL tables → Spring creates all 8 repositories, all 6 `@Service` beans (+ static `PasswordPolicy`, where `BattleService` allocates `256` per-room locks + `4`-thread `battle-scheduler` daemon timer pool), `SecurityFilterChain`, and `WebSocketConfig` → `DataInitializer.seedInitialData` safely seeds (only if missing, so restarts never duplicate data) the `ADMIN` account and `200` starter questions from [questions-seed.csv](../backend/src/main/resources/data/questions-seed.csv) (`30` DSA, `30` Java, `20` Python, `20` C++, `20` OOPS, `20` DBMS, `20` OS, `20` CN, `20` System Design) when the `questions` table is empty.
+   `DatabaseUrlConfig` (`PostgresUrlNormalizer`) normalizes any `postgresql://` / `jdbc:postgresql://user:pass@...` URL first → HikariCP connects (`H2` memory DB locally, `PostgreSQL` in `prod`) → Hibernate builds the 9 SQL tables → Spring creates all 8 repositories, all 6 `@Service` beans (+ static `PasswordPolicy`, where `BattleService` allocates `256` per-room locks + `4`-thread `battle-scheduler` daemon timer pool, and `@EnableScheduling` runs background DB cleanup), `SecurityFilterChain`, and `WebSocketConfig` → `DataInitializer.seedInitialData` safely seeds (only if missing, so restarts never duplicate data) the `ADMIN` account and `450` starter questions from [questions-seed.csv](../backend/src/main/resources/data/questions-seed.csv) (`50` each for DSA, Java, Python, C++, OOPS, DBMS, OS, CN, and System Design) when the `questions` table is empty.
 2. **Browser Startup (`index.html` → `main.tsx` → `App.tsx`):**
-   A small `<script>` in `<head>` sets `<html data-theme="...">` right away before paint so dark mode doesn't flash white → `AuthProvider` checks `localStorage['qr_jwt_token']` via `GET /api/users/me` (`200` restores session, `401` signs out to `/auth`).
-3. **Sign In / Register (`/auth`):** `POST /api/auth/register` or `/login` verifies BCrypt password hash, returns `AuthResponse` (`24h` JWT), and saves it in `localStorage`.
+   A small `<script>` in `<head>` sets `<html data-theme="...">` right away before paint so dark mode doesn't flash white → `AuthProvider` discards expired local JWTs synchronously and verifies active tokens with `GET /api/users/me` (`200` restores session, `401` signs out to `/auth`).
+3. **Sign In / Register / Logout (`/auth`):** `POST /api/auth/register` or `/login` verifies BCrypt password hash, returns `AuthResponse` (`24h` JWT), and saves it in `localStorage`; signing out calls `POST /api/auth/logout` to clean up finished/active Practice rows and viewerless Battle rooms while clearing browser-tracked `seenQuestionIds`.
 4. **Solo Practice (`/practice` → `/practice/:sessionId`):**
-   - `POST /api/practice/start` shuffles matching questions, copies them into `practice_questions` snapshot rows (`source_question_id` without a FK), sets a single whole-session `sessionDeadline` if `TIMED` (default `180s` / `3` min; presets `30s`–`30m`), and sends `correctOption: null`, `explanation: null`, and `score: 0`.
+   - Frontend passes per-user seen IDs (`seenQuestions.ts`) in `excludeQuestionIds`; `POST /api/practice/start` cleans prior `COMPLETED` sessions for that user, draws unseen questions randomly first (`selectQuestionsWithExclusions`) before wrapping randomly once exhausted, copies them into `practice_questions` snapshot rows (`source_question_id` without a FK), sets a single whole-session `sessionDeadline` if `TIMED` (default `180s` / `3` min; presets `30s`–`30m`), and sends `correctOption: null`, `explanation: null`, and `score: 0`.
    - React recalculates remaining seconds every `250ms` using `sessionDeadline - Date.now()`, listens for `A–D` / `1–4` + `Enter` hotkeys, and submits your pick in 1 click when you press **`Next Question`** (`POST /api/practice/{sessionId}/next`).
    - Right/wrong badges, score, and beginner-friendly explanations unlock together in `review[]` only once the session finishes (`COMPLETED`) or `sessionDeadline` expires!
 5. **Live Battle (`/` → `/battle/:roomCode`):**

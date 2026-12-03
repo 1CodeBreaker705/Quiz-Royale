@@ -9,6 +9,7 @@ import com.quizroyale.quiz_royale.dto.battle.BattleRoomStateResponse;
 import com.quizroyale.quiz_royale.dto.battle.BattleSubmissionAck;
 import com.quizroyale.quiz_royale.dto.battle.CreateRoomRequest;
 import com.quizroyale.quiz_royale.dto.battle.ReadyToggleRequest;
+import com.quizroyale.quiz_royale.dto.battle.StartBattleRequest;
 import com.quizroyale.quiz_royale.entities.question.Question;
 import com.quizroyale.quiz_royale.entities.question.Question.Category;
 import com.quizroyale.quiz_royale.entities.question.Question.Difficulty;
@@ -552,7 +553,7 @@ class BattleIntegrationTest {
     }
 
     @Test
-    void consecutiveBattles_prioritizeUnseenQuestionsAcrossRooms() throws Exception {
+    void consecutiveBattles_respectExcludeIdsAndCleanupOnLeaveAfterEnd() throws Exception {
         questionRepository.save(new Question(
                 "Which algorithm builds a Minimum Spanning Tree greedily edge by edge?",
                 "Kruskal", "Dijkstra", "BFS", "KMP",
@@ -566,26 +567,37 @@ class BattleIntegrationTest {
                 Category.DSA, Difficulty.EASY
         ));
 
-        BattleRoomStateResponse room1 = startQuickTwoPlayerRoom();
-        Set<String> match1Questions = room1.questions().stream()
-                .map(BattleQuestionView::questionText)
+        BattleRoomStateResponse room1 = startQuickTwoPlayerRoom(null);
+        Set<Long> match1Ids = room1.questions().stream()
+                .map(BattleQuestionView::questionId)
                 .collect(Collectors.toSet());
-        assertThat(match1Questions).hasSize(2);
+        assertThat(match1Ids).hasSize(2).doesNotContainNull();
 
-        // Cancel room 1 and launch match 2 immediately: unseen Q3/Q4 must be selected before repeating Q1/Q2
+        // Cancel room 1 -> leave by both participants deletes finished/cancelled room cleanly
         mockMvc.perform(post("/api/battle/rooms/" + room1.roomCode() + "/cancel")
                         .header("Authorization", "Bearer " + aliceToken))
                 .andExpect(status().isOk());
 
-        BattleRoomStateResponse room2 = startQuickTwoPlayerRoom();
-        Set<String> match2Questions = room2.questions().stream()
-                .map(BattleQuestionView::questionText)
+        // Bob leaves first -> Alice is still connected so room remains readable until Alice also leaves
+        mockMvc.perform(post("/api/battle/rooms/" + room1.roomCode() + "/leave")
+                        .header("Authorization", "Bearer " + bobToken))
+                .andExpect(status().isNoContent());
+        assertThat(roomRepository.findByRoomCode(room1.roomCode())).isPresent();
+
+        mockMvc.perform(post("/api/battle/rooms/" + room1.roomCode() + "/leave")
+                        .header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isNoContent());
+        assertThat(roomRepository.findByRoomCode(room1.roomCode())).isEmpty();
+
+        // Start match 2 passing match1's seen question IDs: selects only unseen questions!
+        BattleRoomStateResponse room2 = startQuickTwoPlayerRoom(match1Ids);
+        Set<Long> match2Ids = room2.questions().stream()
+                .map(BattleQuestionView::questionId)
                 .collect(Collectors.toSet());
-        assertThat(match2Questions).hasSize(2);
-        assertThat(match2Questions).doesNotContainAnyElementsOf(match1Questions);
+        assertThat(match2Ids).hasSize(2).doesNotContainAnyElementsOf(match1Ids);
     }
 
-    private BattleRoomStateResponse startQuickTwoPlayerRoom() throws Exception {
+    private BattleRoomStateResponse startQuickTwoPlayerRoom(Set<Long> excludeIds) throws Exception {
         CreateRoomRequest createRequest = new CreateRoomRequest(Category.DSA, Difficulty.EASY, 2, 180, 2);
         MvcResult createResult = mockMvc.perform(post("/api/battle/rooms")
                         .header("Authorization", "Bearer " + aliceToken)
@@ -603,8 +615,13 @@ class BattleIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(new ReadyToggleRequest(true))))
                 .andExpect(status().isOk());
-        MvcResult startedRaw = mockMvc.perform(post("/api/battle/rooms/" + roomCode + "/start")
-                        .header("Authorization", "Bearer " + aliceToken))
+        var startBuilder = post("/api/battle/rooms/" + roomCode + "/start")
+                .header("Authorization", "Bearer " + aliceToken);
+        if (excludeIds != null && !excludeIds.isEmpty()) {
+            startBuilder.contentType(MediaType.APPLICATION_JSON)
+                    .content(objectMapper.writeValueAsString(new StartBattleRequest(excludeIds)));
+        }
+        MvcResult startedRaw = mockMvc.perform(startBuilder)
                 .andExpect(status().isOk())
                 .andReturn();
         return objectMapper.readValue(startedRaw.getResponse().getContentAsString(), BattleRoomStateResponse.class);
