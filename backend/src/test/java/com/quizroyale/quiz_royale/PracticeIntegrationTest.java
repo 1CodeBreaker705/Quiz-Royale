@@ -316,7 +316,11 @@ class PracticeIntegrationTest {
                 .map(PracticeQuestionView::questionId)
                 .collect(Collectors.toSet());
         assertThat(secondIds).hasSize(2).doesNotContainAnyElementsOf(seenIds);
-        assertThat(secondIds).containsAnyOf(extra3.getId(), extra4.getId());
+        Set<Long> allDrawnIds = new java.util.HashSet<>(seenIds);
+        allDrawnIds.addAll(secondIds);
+        assertThat(allDrawnIds).containsExactlyInAnyOrder(
+                savedDsa1.getId(), savedDsa2.getId(), extra3.getId(), extra4.getId()
+        );
         assertThat(practiceSessionRepository.findById(first.sessionId())).isEmpty();
         assertThat(practiceSessionRepository.findById(second.sessionId())).isPresent();
 

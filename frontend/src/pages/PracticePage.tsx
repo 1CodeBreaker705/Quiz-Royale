@@ -1,6 +1,7 @@
 import { ArrowLeft, ArrowRight, BookOpen, CheckCircle2, Clock, Layers, Play, RotateCcw, XCircle } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { MatchCountdownOverlay, useLaunchCountdown } from '../components/MatchCountdownOverlay';
 import { ui } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { ApiError, practiceApi, questionApi } from '../services/api';
@@ -66,9 +67,11 @@ export function PracticePage() {
   const [remainingSec, setRemainingSec] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [launchingLabel, setLaunchingLabel] = useState<string | null>(null);
   const [submittingFinal, setSubmittingFinal] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const { countdown, startCountdown, cancelCountdown } = useLaunchCountdown();
   const { resetQueue, getGeneration, awaitQueue, enqueueStep } = useSerializedStepQueue();
 
   const loadLauncher = useCallback(async () => {
@@ -274,23 +277,41 @@ export function PracticePage() {
     const chosenCat = overrideCat !== undefined ? overrideCat : category;
     const effectiveCategory = chosenCat === '' ? null : chosenCat;
     const effectiveDifficulty = overrideCat !== undefined ? null : (difficulty === '' ? null : difficulty);
+    const effectiveCount = overrideCount ?? questionCount;
     const excludeQuestionIds = getSeenQuestionIds(user?.id, effectiveCategory, effectiveDifficulty);
+    setLaunchingLabel(`${effectiveCategory ?? 'Mixed'} · ${effectiveDifficulty ?? 'All Levels'} · ${effectiveCount}Q`);
     try {
-      const created = await practiceApi.start({
-        category: effectiveCategory,
-        difficulty: effectiveDifficulty,
-        questionCount: overrideCount ?? questionCount,
-        mode,
-        durationSeconds: mode === 'TIMED' ? durationSeconds : null,
-        excludeQuestionIds: excludeQuestionIds.length > 0 ? excludeQuestionIds : undefined,
-      });
+      const [created] = await Promise.all([
+        practiceApi.start({
+          category: effectiveCategory,
+          difficulty: effectiveDifficulty,
+          questionCount: effectiveCount,
+          mode,
+          durationSeconds: mode === 'TIMED' ? durationSeconds : null,
+          excludeQuestionIds: excludeQuestionIds.length > 0 ? excludeQuestionIds : undefined,
+        }),
+        startCountdown(),
+      ]);
       navigate(`/practice/${created.sessionId}`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not start practice session');
     } finally {
+      cancelCountdown();
+      setLaunchingLabel(null);
       setBusy(false);
     }
   };
+
+  if (launchingLabel) {
+    return (
+      <MatchCountdownOverlay
+        count={countdown ?? 1}
+        title="Launching Practice Session"
+        subtitle="Selecting fresh non-repeating questions and preparing your session..."
+        accentLabel={launchingLabel}
+      />
+    );
+  }
 
   if (loading) {
     return (

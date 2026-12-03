@@ -63,7 +63,7 @@ flowchart LR
    cd "E:\Quiz Royale\backend"
    .\gradlew.bat bootRun
    ```
-   Wait until the console says Tomcat started on `8080`. `DataInitializer` automatically creates `admin` / `admin123` (`ADMIN`) and seeds all `450` CS questions (`50` per category) from `questions-seed.csv`.
+   Wait until the console says Tomcat started on `8080`. `DataInitializer` automatically creates `admin` / `admin123` (`ADMIN`) and seeds all `1,000` CS questions (`112` in `DSA` + `111` each across the other `8` subjects) from `questions-seed.csv`.
 
 2. **Terminal 2 — Start React Frontend (`5173`):**
    ```powershell
@@ -120,7 +120,7 @@ npm.cmd run build
 | `BattleIntegrationTest` | `@SpringBootTest(RANDOM_PORT)` + real STOMP WebSockets | `5` | Live self-paced REST + WebSocket battle (`MATCH_STARTED`, spoiler-free `questions[]`, 1-step `POST /next` `{ selectedOption }` locking without option auto-lock, legacy STOMP `/answer`, duplicate rejection, flat `+100` scoring + unlocked `review[]`), `5s` whole-battle timeout finalizing unfinished players, mid-match Wi-Fi drop reconnect recovery & `1s` grace cancellation, plus `excludeQuestionIds` non-repeating battles and `/leave` deleting finished/cancelled rooms once all connected viewers exit |
 | `WebSocketFoundationIntegrationTest` | `@SpringBootTest(RANDOM_PORT)` + `WebSocketStompClient` | `2` | Rejecting missing/bad JWT on STOMP `CONNECT` + verifying `/app/ping -> /topic/pong` and `/app/ping/private -> /user/queue/reply` |
 | `QuestionRepositoryTest` | `@DataJpaTest` | `4` | Auto timestamps, edit duplicate check, 4 category/difficulty queries, hard delete |
-| `QuestionImportServiceTest` | `@DataJpaTest` | `6` | Imports real `questions-seed.csv` (`450` questions — `50` each across all `9` subjects, skipping duplicates on re-run), imports `quiz-royale-template.csv` (`9` rows covering all `9` backend categories), malformed quotes/BOM/duplicates + aliases (`C++`/`OS`/`OOP`/`CN`/`SYS_DESIGN`/`DB`), bad header `400`, `parseCsvLine` quotes & commas |
+| `QuestionImportServiceTest` | `@DataJpaTest` | `6` | Imports real `questions-seed.csv` (`1,000` questions — `112` in `DSA` and `111` each across all other `8` subjects, skipping duplicates on re-run), imports `quiz-royale-template.csv` (`9` rows covering all `9` backend categories), malformed quotes/BOM/duplicates + aliases (`C++`/`OS`/`OOP`/`CN`/`SYS_DESIGN`/`DB`), bad header `400`, `parseCsvLine` quotes & commas |
 | `DataInitializerTest` | Mockito Unit Test | `4` | Verifies local seeding (`seedQuestions=true`), skipping CSV auto-seed in production (`seedQuestions=false`), creating `ADMIN` from env vars, skipping duplicate emails, and rejecting weak `ADMIN_PASSWORD` when enforced in `prod` |
 | `PostgresUrlNormalizerTest` | Unit + Spring Binding Test | `7` | Verifies `PostgresUrlNormalizer` and `DatabaseUrlConfig` convert `postgres://`, `postgresql://`, and `jdbc:postgresql://user:pass@...` URLs into clean `org.postgresql.Driver`-accepted JDBC URLs (preserving `+`, decoding `%XX`, untouched H2 URLs, and respecting explicit `DB_USER` / `DB_PASSWORD` overrides) |
 | `JwtServiceTest` | Plain Java | `4` | Token creation plus tampered, malformed, and expired token rejection |
@@ -238,7 +238,7 @@ Expected output: `{"status":"UP"}`.
 | `JWT_EXPIRATION_MS` | Default `86400000` (`24h`) | How long login tokens remain valid (in milliseconds) |
 | `ADMIN_USERNAME` / `ADMIN_EMAIL` | Defaults `admin` / `admin@quizroyale.com` | Starter `ADMIN` handle & email seeded on first boot by `DataInitializer` (change **both** plus password later to add another Admin) |
 | `ADMIN_PASSWORD` | **Required (no default)** | Strong starter admin password (`PasswordPolicy`: 8–128 chars, upper, lower, number, special char, no spaces); server refuses to boot if missing or weak |
-| `SEED_QUESTIONS` | Default `false` | Production defaults to `false` (upload your own CSV via Admin Bank); set `true` locally or only if you want the 450 starter CSV rows auto-imported |
+| `SEED_QUESTIONS` | Default `false` | Production defaults to `false` (upload your own CSV via Admin Bank); set `true` locally or only if you want the 1,000 starter CSV rows auto-imported |
 | `CORS_ALLOWED_ORIGINS` | Default `http://localhost:5173,http://localhost:3000,http://localhost` | Comma-separated exact `https://` Vercel/custom frontend URLs (no trailing `/`) |
 | `BATTLE_DISCONNECT_GRACE_SECONDS` | Default `30` | Seconds before an offline player is removed / replaced as host |
 | `CLEANUP_INTERVAL_MS` | Default `900000` (`15m`) | Fixed-delay interval (ms) for `@Scheduled` cleanup of stale Practice sessions and finished/abandoned Battle rooms |

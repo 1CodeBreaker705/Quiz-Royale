@@ -49,19 +49,21 @@ In solo practice, nobody else is waiting on your screen — only you need to see
    - `getSession` is marked `@Transactional` so calling `GET /api/practice/{id}` after `sessionDeadline` expired saves `status = COMPLETED` to SQL and immediately unlocks scores & `review[]`.
    - Signing out (`POST /api/auth/logout` -> `cleanupSessionsOnLogout`) or leaving stale sessions behind triggers background `@Scheduled cleanupStalePracticeSessions` (`60m` completed / `120m` abandoned TTL) while preserving cumulative stats in `user_category_stats`.
 
-### Frontend Countdown, 1-Click Next & Recovery ([PracticePage.tsx](../frontend/src/pages/PracticePage.tsx))
+### Frontend `3 -> 2 -> 1` Launch, `250ms` Timer & 1-Click Next ([PracticePage.tsx](../frontend/src/pages/PracticePage.tsx) + [MatchCountdownOverlay.tsx](../frontend/src/components/MatchCountdownOverlay.tsx))
 
-1. **Continuous `250ms` `mm:ss` countdown (`Lines 146–173`):**
+1. **Concurrent `3 -> 2 -> 1` Launch Screen (`Lines 74, 274–313`):**
+   Clicking Begin or Quick Drill starts `useLaunchCountdown()` (`550ms` per step) in `Promise.all([practiceApi.start(...), startCountdown()])`. Showing `<MatchCountdownOverlay />` lets backend unseen-first selection complete smoothly behind `3 -> 2 -> 1` (and errors cancel the countdown immediately).
+2. **Continuous `250ms` `mm:ss` countdown (`Lines 150–177`):**
    ```ts
    const diffMs = deadlineMs - Date.now();
    const nextSec = Math.max(0, Math.ceil(diffMs / 1000));
    ```
    Measuring against real clock time (`Date.now()`) every `250ms` ensures switching tabs never throws off the remaining time. When `diffMs <= 0`, `PracticePage` awaits any pending background save (`awaitQueue()`), waits `350ms`, and automatically calls `practiceApi.getSession(session.sessionId)` to display the finalized review even if you stayed stuck on Question 1!
-2. **During an Active Question ([PracticePage.tsx](../frontend/src/pages/PracticePage.tsx) + [useQuizControls.ts](../frontend/src/services/useQuizControls.ts) + [seenQuestions.ts](../frontend/src/services/seenQuestions.ts)):**
-   - Loading an active session idempotently records its `questionId`s into `seenQuestions.ts` (`Lines 104–112`) per `(category, difficulty)` bucket so repeated draws skip seen questions until exhausted.
+3. **During an Active Question ([PracticePage.tsx](../frontend/src/pages/PracticePage.tsx) + [useQuizControls.ts](../frontend/src/services/useQuizControls.ts) + [seenQuestions.ts](../frontend/src/services/seenQuestions.ts)):**
+   - Loading an active session idempotently records its `questionId`s into `seenQuestions.ts` (`Lines 108–116`) per `(category, difficulty)` bucket inside `sessionStorage` so repeated draws skip seen questions until exhausted — and closing the tab frees stored IDs automatically.
    - Clicking `A/B/C/D` (or pressing `A–D` / `1–4` keys via `useQuizHotkeys`) highlights your choice purely locally (`0ms`, zero network wait) — you can toggle options freely without auto-locking or spoilers.
    - Clicking **`Next Question`** (or pressing `Enter`) switches immediately (`0ms`) to the next prompt in `session.questions[]` while `useSerializedStepQueue` records & locks `{ selectedOption }` sequentially in the background (`POST /api/practice/{id}/next`), so you cannot go back. On the last question (**`Finish & View Review`**), UI awaits queued saves before unlocking final scores + explanations.
-3. **Refreshing the browser mid-quiz (`loadSession`, `Lines 117–131`):**
+4. **Refreshing the browser mid-quiz (`loadSession`, `Lines 121–135`):**
    - Hitting F5 on `/practice/42` calls `GET /api/practice/42`, reloading your active `currentQuestion` AND server `sessionDeadline` (or opening `COMPLETED` review directly if time ran out while away!).
 
 ### Worked Timed Practice Example (1 Player: `alice`)
@@ -119,7 +121,7 @@ Browsers cannot easily add HTTP `Authorization` headers on standard `new WebSock
 2. Enables automatic reconnect (`reconnectDelay: 2500` ms) and `10000ms` heartbeats (small automatic keep-alive ping signals sent every `10s` both ways so routers, Wi-Fi gateways, and cloud proxies don't cut off idle lobby/match sockets, and silent disconnects start the `30s` grace timer promptly).
 3. Stores `onEvent`, `onAck`, and `onWsError` inside React `useRef` boxes (`Lines 44–49`) so UI re-renders never tear down the active TCP WebSocket connection.
 4. Subscribes to all three topics/queues inside `onConnect` (`Lines 100–125`) and uses an `isDisposed` cleanup guard + `1500ms` reconnect warning timer (or immediate `navigator.onLine === false` / `'offline'` event) so normal connection setup, match-end teardown, or brief blips never show false disconnect warnings.
-5. **Important reconnect catch-up ([BattleRoomPage.tsx#L329-L336](../frontend/src/pages/BattleRoomPage.tsx#L329-L336)):**
+5. **Important reconnect catch-up ([BattleRoomPage.tsx#L345-L361](../frontend/src/pages/BattleRoomPage.tsx#L345-L361)):**
    ```ts
    useEffect(() => {
      if (wsStatus === 'connected' && isParticipant) {
@@ -130,7 +132,7 @@ Browsers cannot easily add HTTP `Authorization` headers on standard `new WebSock
      }
    }, [wsStatus, isParticipant, normalizedCode, awaitQueue, syncFromState]);
    ```
-   Every time the socket reaches `'connected'` (including on `MATCH_STARTED` refresh or right after a dropped Wi-Fi auto-reconnect), `BattleRoomPage` awaits any pending local answer save and calls `POST /api/battle/rooms/{code}/join` over REST to fetch the server's up-to-date room state (`matchDeadline`, your own `currentQuestion`, spoiler-free `questions[]`, your locked `selectedOption`, `viewerFinished`, or final `review[]`). That guarantees every player sees their exact question immediately!
+   Every time the socket reaches `'connected'` (including on `MATCH_STARTED` refresh or right after a dropped Wi-Fi auto-reconnect), `BattleRoomPage` awaits any pending local answer save and calls `POST /api/battle/rooms/{code}/join` over REST to fetch the server's up-to-date room state (`matchDeadline`, your own `currentQuestion`, spoiler-free `questions[]`, your locked `selectedOption`, `viewerFinished`, or final `review[]`). Meanwhile, both Host (`handleStartMatch` -> `beginLaunchSequence()`) and Guests (`MATCH_STARTED` event -> `beginLaunchSequence()`) see the `3 -> 2 -> 1` launch countdown (`launchPending` keeps quiz hotkeys locked until launch finishes!).
 
 ---
 
@@ -221,7 +223,7 @@ Every STOMP `/app/room/{code}/answer` frame passes through these ordered checks 
 
 ### 9. Broadcast Isolation (`buildStateResponse`, `SubmissionOutcome` & Frontend State Merging)
 - **Why room broadcasts pass `viewerUserId = null` (`BattleService` `Lines 1187–1271`):** Because players move through questions independently via `Next`, Alice could be reading Question #3 while Bob is on Question #1. Shared broadcasts sent to `/topic/room/{code}` pass `viewerUserId = null` so `currentQuestion` stays `null` and `review` stays `[]`. Each player's private question and post-match `review[]` come strictly from direct REST responses (`getRoom`, `joinRoom`, `advanceQuestion`) where `viewerUserId = currentUser.getId()`.
-- **How `BattleRoomPage` protects local question state (`Lines 270–311`):** When a broadcast `BattleRoomEvent` arrives updating `leaderboard`, React merges `ev.room` into local state while preserving `questions[]`, your active `currentQuestion`, `viewerFinished`, and `review` so rival progress ticks never overwrite your screen (and `syncFromState` at `Lines 180–244` skips overwriting active picks while `hasPending()` and idempotently records `questionId`s into `seenQuestions.ts`).
+- **How `BattleRoomPage` protects local question state (`Lines 292–336`):** When a broadcast `BattleRoomEvent` arrives updating `leaderboard`, React merges `ev.room` into local state while preserving `questions[]`, your active `currentQuestion`, `viewerFinished`, and `review` so rival progress ticks never overwrite your screen (and `syncFromState` at `Lines 202–265` skips overwriting active picks while `hasPending()` and idempotently records `questionId`s into `seenQuestions.ts`). Meanwhile, `MATCH_COMPLETED`, `ROOM_CANCELLED`, and errors call `stopLaunchSequence()` to cancel any in-flight `3 -> 2 -> 1` countdown cleanly.
 - **Returning timer actions safely (`SubmissionOutcome` & `AdvanceOutcome`, `Lines 1393–1409`):** Tiny private Java `record` containers let `TransactionTemplate` return whether a timer expired or should be cancelled so `BattleService` schedules/cancels background tasks *after* leaving `synchronized (lock)`.
 
 ---

@@ -71,17 +71,17 @@ Whenever anything fails in a REST endpoint, [GlobalExceptionHandler.java](../bac
 
 ### 2.3 [QuestionController.java](../backend/src/main/java/com/quizroyale/quiz_royale/controllers/question/QuestionController.java) — Base path `/api/questions` (Logged-in users)
 
-- **`GET /api/questions/categories`** → Returns all 9 CS subjects (`DSA`, `JAVA`, `PYTHON`, `CPP`, `OOPS`, `DBMS`, `OPERATING_SYSTEMS`, `COMPUTER_NETWORKS`, `SYSTEM_DESIGN`) with total and difficulty counts (`450` starter questions total: `50` each across all `9` categories, split `17 EASY`, `17 MEDIUM`, `16 HARD`):
+- **`GET /api/questions/categories`** → Returns all 9 CS subjects (`DSA`, `JAVA`, `PYTHON`, `CPP`, `OOPS`, `DBMS`, `OPERATING_SYSTEMS`, `COMPUTER_NETWORKS`, `SYSTEM_DESIGN`) with total and difficulty counts (`1,000` starter questions total: `112` in `DSA` split `38 EASY, 37 MEDIUM, 37 HARD`, and `111` in every other category split `37 EASY, 37 MEDIUM, 37 HARD`):
 
 ```json
 [
   {
     "category": "DSA",
     "displayName": "DSA",
-    "totalQuestions": 50,
-    "easyCount": 17,
-    "mediumCount": 17,
-    "hardCount": 16
+    "totalQuestions": 112,
+    "easyCount": 38,
+    "mediumCount": 37,
+    "hardCount": 37
   }
 ]
 ```

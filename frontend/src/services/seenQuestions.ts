@@ -12,6 +12,15 @@ function storageKey(userId: number): string {
   return `${KEY_PREFIX}${userId}`;
 }
 
+function removeKeysByPrefix(storage: Storage, keyPrefix: string): void {
+  for (let i = storage.length - 1; i >= 0; i--) {
+    const key = storage.key(i);
+    if (key && key.startsWith(keyPrefix)) {
+      storage.removeItem(key);
+    }
+  }
+}
+
 export function makeSeenBucketKey(
   category: Category | null | undefined,
   difficulty: Difficulty | null | undefined
@@ -21,7 +30,9 @@ export function makeSeenBucketKey(
 
 function readState(userId: number): StoredSeenState {
   try {
-    const raw = localStorage.getItem(storageKey(userId));
+    // Purge any stale localStorage seen keys left from older builds so closed tabs keep zero leftovers
+    removeKeysByPrefix(localStorage, KEY_PREFIX);
+    const raw = sessionStorage.getItem(storageKey(userId));
     if (!raw) return { buckets: {}, recordedGames: [] };
     const parsed = JSON.parse(raw) as Partial<StoredSeenState>;
     return {
@@ -35,7 +46,7 @@ function readState(userId: number): StoredSeenState {
 
 function writeState(userId: number, state: StoredSeenState): void {
   try {
-    localStorage.setItem(storageKey(userId), JSON.stringify(state));
+    sessionStorage.setItem(storageKey(userId), JSON.stringify(state));
   } catch {
     // ignore storage quota issues cleanly
   }
@@ -53,9 +64,9 @@ export function getSeenQuestionIds(
 }
 
 /**
- * Records played question IDs per `(category, difficulty)` bucket once per `gameKey`.
- * When the unseen pool wraps around (any newly drawn ID was already seen in that bucket),
- * resets that bucket cleanly to the fresh batch so subsequent sessions remain non-repeating.
+ * Records played question IDs per `(category, difficulty)` bucket once per `gameKey` inside `sessionStorage`.
+ * Because `sessionStorage` is tab-scoped, closing the tab automatically frees all stored IDs; when a bucket
+ * wraps around after exhausting all unseen questions, resets that bucket cleanly to the latest batch.
  */
 export function recordSeenQuestionIds(
   userId: number | undefined,
@@ -88,15 +99,12 @@ export function recordSeenQuestionIds(
 export function clearSeenQuestionIds(userId?: number): void {
   try {
     if (userId) {
+      sessionStorage.removeItem(storageKey(userId));
       localStorage.removeItem(storageKey(userId));
       return;
     }
-    for (let i = localStorage.length - 1; i >= 0; i--) {
-      const key = localStorage.key(i);
-      if (key && key.startsWith(KEY_PREFIX)) {
-        localStorage.removeItem(key);
-      }
-    }
+    removeKeysByPrefix(sessionStorage, KEY_PREFIX);
+    removeKeysByPrefix(localStorage, KEY_PREFIX);
   } catch {
     // ignore storage failures
   }

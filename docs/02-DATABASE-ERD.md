@@ -209,7 +209,7 @@ erDiagram
 | **Schema Mode (`ddl-auto`)** | `create-drop` (fresh empty tables on boot, dropped on exit) | `update` (Hibernate creates missing tables/columns without wiping rows) | `update` safely adds **new** tables/columns, but never automatically drops/renames old non-empty columns — breaking schema refactors later should add a migration tool like Flyway |
 | **`open-in-view=false`** | Enabled (`false`) | Enabled (`false`) | Releases HikariCP SQL connections back to the pool right when `@Service` returns instead of keeping connections tied up while clients download JSON over slow networks (crucial on free-tier PostgreSQL connection limits!) |
 | **TLS & Channel Binding** | None (in-memory) | `sslmode=require` (plus `&channel_binding=require` if copied from Neon) | Encrypts SQL traffic over the public internet; `PostgresUrlNormalizer` keeps query parameters intact while stripping forbidden `user:pass@` authority text |
-| **Starter Data Seeding** | `app.seed.questions=true` (`450` starter CSV rows) | `SEED_QUESTIONS=false` (`0` rows until Admin imports CSV) | Production starts clean with your Admin account(s) only |
+| **Starter Data Seeding** | `app.seed.questions=true` (`1,000` curated CSV rows) | `SEED_QUESTIONS=false` (`0` rows until Admin imports CSV) | Production starts clean with your Admin account(s) only |
 
 ---
 
@@ -266,7 +266,7 @@ Implements **`java.security.Principal`** (`getName()` returns `username`) so `Us
 | **[BattleQuestionRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/battle/BattleQuestionRepository.java)** | `findByRoomIdAndQuestionOrder` (looks up each player's active question order inside the room) |
 | **[BattleAnswerRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/battle/BattleAnswerRepository.java)** | `existsByBattleQuestionIdAndUserId`, `findByBattleQuestionIdAndUserId`, **`findByBattleQuestionRoomIdAndUserId(roomId, userId)`** (loads all answers submitted by one player across the room in 1 query for post-match `review[]`), and **`deleteByRoomIds(roomIds)`** (clears `battle_answers` before cascading finished `BattleRoom` deletions) |
 
-> **Storage Hygiene (Auto-Cleanup vs. Cumulative Stats):** Completed `practice_sessions` and `battle_rooms` are **temporary**. Practice sessions clear automatically when you start your next quiz, when you sign out (`POST /api/auth/logout`), or after `60–120m` via `@Scheduled` cleanup; Battle rooms delete once all participants leave/log out after `COMPLETED`/`CANCELLED` or after `30–120m` via `@Scheduled` cleanup (`app.cleanup.interval-ms=900000`). Cumulative subject mastery stays permanently in `user_category_stats`, while current-login non-repeat question IDs stay client-side in `seenQuestions.ts` with `0` extra DB rows!
+> **Storage Hygiene (Auto-Cleanup vs. Cumulative Stats):** Completed `practice_sessions` and `battle_rooms` are **temporary** — everything clears well before the `24h` JWT expiration (`jwt.expiration-ms=86400000`). Practice sessions delete automatically when you start your next quiz, immediately when you sign out (`POST /api/auth/logout`), or after `60–120m` via `@Scheduled` cleanup; Battle rooms delete once all participants leave/log out after `COMPLETED`/`CANCELLED` or after `30–120m` via `@Scheduled` cleanup (`app.cleanup.interval-ms=900000`). Cumulative subject mastery stays permanently in `user_category_stats`, while current-tab non-repeat question IDs stay client-side in `sessionStorage` (`seenQuestions.ts`) with `0` extra DB rows and clear automatically on logout or tab close!
 
 ---
 
@@ -304,6 +304,6 @@ When `DataInitializer` runs at boot OR an admin uploads a `.csv` file to `POST /
 1. *(Startup Seeding Only)* **`SELECT COUNT(*) FROM questions`** (`questionRepository.count()`) → if `> 0` on PostgreSQL restart, seeding stops right away (`0` inserts). If `== 0`, opens `classpath:data/questions-seed.csv` into `QuestionImportService.importFromStream`.
 2. **Inside `importFromStream` (`@Transactional`):**
    - Checks the 9-column header line (stopping with `400 BAD_REQUEST` if invalid before querying SQL).
-   - **`SELECT LOWER(q.question_text) FROM questions q`** (`findAllLowercaseQuestionTexts()`) → loads all existing question texts once into one `HashSet<String>` in memory so importing `450+` rows never sends `450+` slow duplicate check queries.
+   - **`SELECT LOWER(q.question_text) FROM questions q`** (`findAllLowercaseQuestionTexts()`) → loads all existing question texts once into one `HashSet<String>` in memory so importing `1,000+` rows never sends `1,000+` slow duplicate check queries.
 3. **Line-by-Line Check in Memory:** Scans every row, skips blank lines, logs invalid lines into `invalidRows` and duplicate lines into `skippedDuplicates`, and collects good rows into `validQuestions`.
 4. **Save Good Rows:** Calls `questionRepository.saveAll(validQuestions)` → **`INSERT INTO questions (question_text, option_a, option_b, option_c, option_d, correct_option, explanation, category, difficulty, created_at, updated_at) VALUES (...)`** for every valid non-duplicate row, commits SQL, and returns `CsvImportResponse`.

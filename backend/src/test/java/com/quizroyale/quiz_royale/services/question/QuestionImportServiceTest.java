@@ -34,7 +34,7 @@ class QuestionImportServiceTest {
     }
 
     @Test
-    void importSeedCsv_importsExact450QuestionsWith50PerCategory() throws Exception {
+    void importSeedCsv_importsExact1000QuestionsWithEqualCategoryDistribution() throws Exception {
         ClassPathResource seedFile = new ClassPathResource("data/questions-seed.csv");
 
         CsvImportResponse report;
@@ -42,14 +42,15 @@ class QuestionImportServiceTest {
             report = importService.importFromStream(stream);
         }
 
-        assertThat(report.totalRows()).isEqualTo(450);
-        assertThat(report.importedCount()).isEqualTo(450);
+        assertThat(report.totalRows()).isEqualTo(1000);
+        assertThat(report.importedCount()).isEqualTo(1000);
         assertThat(report.duplicateCount()).isZero();
         assertThat(report.invalidCount()).isZero();
 
-        assertThat(questionRepository.count()).isEqualTo(450);
+        assertThat(questionRepository.count()).isEqualTo(1000);
         for (Category category : Category.values()) {
-            assertThat(questionRepository.countByCategory(category)).isEqualTo(50);
+            long expected = category == Category.DSA ? 112L : 111L;
+            assertThat(questionRepository.countByCategory(category)).isEqualTo(expected);
         }
 
         CsvImportResponse secondRun;
@@ -57,8 +58,8 @@ class QuestionImportServiceTest {
             secondRun = importService.importFromStream(stream);
         }
         assertThat(secondRun.importedCount()).isZero();
-        assertThat(secondRun.duplicateCount()).isEqualTo(450);
-        assertThat(questionRepository.count()).isEqualTo(450);
+        assertThat(secondRun.duplicateCount()).isEqualTo(1000);
+        assertThat(questionRepository.count()).isEqualTo(1000);
     }
 
     @Test

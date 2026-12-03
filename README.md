@@ -4,9 +4,9 @@
 
 It includes:
 - **JWT Authentication & Role Access (`PLAYER` / `ADMIN`)**
-- **450 Curated Seed Questions (`50` per CS Subject)** across 9 domains (`DSA`, `Java`, `Python`, `C++`, `OOPS`, `DBMS`, `Operating Systems`, `Computer Networks`, `System Design`) + Admin CRUD, 9-subject CSV template & bulk upload
-- **Solo Practice Mode** (Whole-session `TIMED` `30s–30m` or `UNTIMED`, up to `50` questions, instant `0ms` option toggling + background-saved `Next Question`, unseen-first non-repeating selection per login session, right/wrong & full explanations revealed at session end, and cumulative per-subject stats across all 9 domains)
-- **Live Multiplayer Battle Rooms** (6-character room codes, STOMP WebSockets, instant `0ms` UI progression with background-saved `Next Question`, continuous whole-battle timer `30s–30m`, up to `50` questions, flat `+100` scoring hidden until match completion, tie-broken leaderboards, 30-second disconnect grace-period recovery, and automatic finished-room cleanup)
+- **1,000 Curated Seed Questions (`111–112` per CS Subject)** across 9 domains (`DSA`, `Java`, `Python`, `C++`, `OOPS`, `DBMS`, `Operating Systems`, `Computer Networks`, `System Design`) + Admin CRUD, 9-subject CSV template & bulk upload
+- **Solo Practice Mode** (Whole-session `TIMED` `30s–30m` or `UNTIMED`, up to `50` questions, `3 -> 2 -> 1` launch screen running non-repeating unseen-first question draw concurrently, instant `0ms` option toggling + background-saved `Next Question`, right/wrong & full explanations revealed at session end, and cumulative per-subject stats across all 9 domains)
+- **Live Multiplayer Battle Rooms** (6-character room codes, STOMP WebSockets, synchronized `3 -> 2 -> 1` match launch screen, instant `0ms` UI progression with background-saved `Next Question`, continuous whole-battle timer `30s–30m`, up to `50` questions, flat `+100` scoring hidden until match completion, tie-broken leaderboards, 30-second disconnect grace-period recovery, and automatic finished-room cleanup)
 - **Modern Dual-Theme UI** (Light & Dark modes, keyboard shortcuts, Socket Test Bench, Admin Question Workbench)
 
 ---
@@ -24,17 +24,17 @@ Quiz Royale/
 │   │   ├── repositories/        # Spring Data JPA interfaces
 │   │   └── services/            # 6 Spring services + PasswordPolicy (JWT, CSV importer, Battle engine, auto-cleanup)
 │   ├── src/main/resources/
-│   │   ├── application.properties       # Local H2 dev configuration (auto-seeds 450 test questions)
+│   │   ├── application.properties       # Local H2 dev configuration (auto-seeds 1,000 test questions)
 │   │   ├── application-prod.properties  # PostgreSQL production configuration (SEED_QUESTIONS=false by default)
-│   │   └── data/                        # questions-seed.csv (450 starter questions) & quiz-royale-template.csv (9-subject template)
+│   │   └── data/                        # questions-seed.csv (1,000 curated questions) & quiz-royale-template.csv (9-subject template)
 │   ├── src/test/java/...        # 16 unit, repository & full integration suites
 │   └── Dockerfile               # Multi-stage Java 25 build
 ├── frontend/                    # React 19 + TypeScript + Vite SPA
 │   ├── src/
-│   │   ├── components/          # Navbar, ToastBanner
+│   │   ├── components/          # Navbar, ToastBanner, MatchCountdownOverlay (3-2-1 launch countdown)
 │   │   ├── context/             # AuthContext, ThemeContext (Light & Dark)
 │   │   ├── pages/               # AuthPage, DashboardPage, PracticePage, BattleRoomPage, AdminPage, SocketTestPage
-│   │   ├── services/            # REST client, seenQuestions tracker, STOMP WebSocket hook & quiz control/queue hooks
+│   │   ├── services/            # REST client, tab-scoped sessionStorage seenQuestions tracker, STOMP hook & quiz controls
 │   │   ├── styles/              # Tailwind CSS v4 entry & base theme variant
 │   │   └── types/               # TypeScript DTO interfaces
 │   ├── vercel.json              # Vercel SPA route fallback (production frontend hosting)
@@ -61,7 +61,7 @@ Quiz Royale/
    cd "E:\Quiz Royale\backend"
    .\gradlew.bat bootRun
    ```
-   Wait until Spring logs that Tomcat started on `8080`. `DataInitializer` automatically seeds `450` questions and the local admin account (`admin` / `admin123`).
+   Wait until Spring logs that Tomcat started on `8080`. `DataInitializer` automatically seeds `1,000` questions and the local admin account (`admin` / `admin123`).
 
 2. **Start Frontend** (port `5173`, proxies `/api` and `/ws` to `8080`):
    ```powershell

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { MatchCountdownOverlay, useLaunchCountdown } from '../components/MatchCountdownOverlay';
 import { ToastBanner, type ToastItem } from '../components/ToastBanner';
 import { ui } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
@@ -162,7 +163,27 @@ export function BattleRoomPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [launchPending, setLaunchPending] = useState(false);
   const [submittingFinal, setSubmittingFinal] = useState(false);
+
+  const launchActiveRef = useRef(false);
+  const { countdown, startCountdown, cancelCountdown } = useLaunchCountdown();
+
+  const beginLaunchSequence = useCallback(() => {
+    if (launchActiveRef.current) return;
+    launchActiveRef.current = true;
+    setLaunchPending(true);
+    startCountdown().finally(() => {
+      launchActiveRef.current = false;
+      setLaunchPending(false);
+    });
+  }, [startCountdown]);
+
+  const stopLaunchSequence = useCallback(() => {
+    launchActiveRef.current = false;
+    cancelCountdown();
+    setLaunchPending(false);
+  }, [cancelCountdown]);
 
   const displayIndexRef = useRef(0);
   displayIndexRef.current = displayIndex;
@@ -292,8 +313,10 @@ export function BattleRoomPage() {
       }
 
       if (ev.type === 'MATCH_STARTED') {
+        beginLaunchSequence();
         battleApi.joinRoom(normalizedCode).then((s) => syncFromState(s, { forceReset: true })).catch(() => {});
       } else if (ev.type === 'MATCH_COMPLETED') {
+        stopLaunchSequence();
         resetQueue();
         setSubmittingFinal(false);
         pushToast('success', ev.message);
@@ -303,12 +326,13 @@ export function BattleRoomPage() {
       } else if (ev.type === 'PLAYER_RECONNECTED') {
         pushToast('success', ev.message);
       } else if (ev.type === 'ROOM_CANCELLED') {
+        stopLaunchSequence();
         resetQueue();
         setSubmittingFinal(false);
         pushToast('error', ev.message);
       }
     },
-    [normalizedCode, pushToast, resetQueue, syncFromState]
+    [beginLaunchSequence, normalizedCode, pushToast, resetQueue, stopLaunchSequence, syncFromState]
   );
 
   const handleWsError = useCallback(
@@ -389,6 +413,7 @@ export function BattleRoomPage() {
   const handleStartMatch = async () => {
     setBusy(true);
     const excludeQuestionIds = getSeenQuestionIds(user?.id, room?.category, room?.difficulty);
+    beginLaunchSequence();
     try {
       if (!sendStart(excludeQuestionIds)) {
         const res = await battleApi.startMatch(
@@ -398,6 +423,7 @@ export function BattleRoomPage() {
         syncFromState(res);
       }
     } catch (err) {
+      stopLaunchSequence();
       pushToast('error', err instanceof ApiError ? err.message : 'Could not start match');
     } finally {
       setBusy(false);
@@ -536,14 +562,17 @@ export function BattleRoomPage() {
 
   useQuizHotkeys({
     enabled: Boolean(
-      isParticipant &&
+      !launchPending &&
+        isParticipant &&
         room?.status === 'IN_PROGRESS' &&
         !room.viewerFinished &&
         displayedQuestion &&
         remainingSec > 0 &&
         !submittingFinal
     ),
-    canNext: Boolean((selectedOption || displayedQuestion?.alreadyAnswered) && remainingSec > 0 && !submittingFinal),
+    canNext: Boolean(
+      !launchPending && (selectedOption || displayedQuestion?.alreadyAnswered) && remainingSec > 0 && !submittingFinal
+    ),
     onSelect: handleOptionSelect,
     onNext: handleNextClick,
   });
@@ -571,6 +600,17 @@ export function BattleRoomPage() {
           Return to Arena Hub
         </Link>
       </main>
+    );
+  }
+
+  if (launchPending && room) {
+    return (
+      <MatchCountdownOverlay
+        count={countdown ?? 1}
+        title="Starting Live Battle"
+        subtitle="Selecting non-repeating questions and syncing all room participants..."
+        accentLabel={`${room.category ?? 'Mixed'} · ${room.difficulty ?? 'Mixed'} · ${room.questionCount}Q`}
+      />
     );
   }
 
