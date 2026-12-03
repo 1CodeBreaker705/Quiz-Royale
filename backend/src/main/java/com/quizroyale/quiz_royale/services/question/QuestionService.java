@@ -12,8 +12,14 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -140,6 +146,51 @@ public class QuestionService {
                     );
                 })
                 .toList();
+    }
+
+    /**
+     * Converts aggregate `[questionId, lastSeenTimestamp]` query rows into a lookup map keyed by source question ID.
+     */
+    public static Map<Long, Instant> toLastSeenMap(List<Object[]> rows) {
+        Map<Long, Instant> map = new HashMap<>();
+        if (rows == null) {
+            return map;
+        }
+        for (Object[] row : rows) {
+            if (row == null || row.length < 2 || row[0] == null || row[1] == null) {
+                continue;
+            }
+            Long questionId = ((Number) row[0]).longValue();
+            Instant seenAt = switch (row[1]) {
+                case Instant inst -> inst;
+                case Timestamp ts -> ts.toInstant();
+                default -> null;
+            };
+            if (seenAt != null) {
+                map.merge(questionId, seenAt, (a, b) -> a.isAfter(b) ? a : b);
+            }
+        }
+        return map;
+    }
+
+    /**
+     * Shuffles candidate questions, then prioritizes unseen questions first and oldest-seen questions next
+     * to avoid repeating identical questions across consecutive sessions or matches.
+     */
+    public static List<Question> selectQuestionsPrioritizingUnseen(
+            List<Question> pool,
+            int count,
+            Map<Long, Instant> lastSeenByQuestionId
+    ) {
+        List<Question> shuffled = new ArrayList<>(pool);
+        Collections.shuffle(shuffled);
+        if (lastSeenByQuestionId != null && !lastSeenByQuestionId.isEmpty()) {
+            shuffled.sort(Comparator.comparing(
+                    q -> (q.getId() != null) ? lastSeenByQuestionId.get(q.getId()) : null,
+                    Comparator.nullsFirst(Comparator.naturalOrder())
+            ));
+        }
+        return new ArrayList<>(shuffled.subList(0, count));
     }
 
     private String normalizeText(String text) {

@@ -1,6 +1,6 @@
 # 05 — Local Setup, Deployment Architecture, Tests & Step-by-Step Cloud Deployment
 
-Everything you need to run Quiz Royale on your own laptop, understand **why** our production deployment uses **Vercel (Frontend) + Docker (`backend/Dockerfile`) + Cloud PostgreSQL**, verify all **82 automated backend tests**, and deploy live step by step — written clearly without assuming prior Docker or DevOps experience.
+Everything you need to run Quiz Royale on your own laptop, understand **why** our production deployment uses **Vercel (Frontend) + Docker (`backend/Dockerfile`) + Cloud PostgreSQL**, verify all **87 automated backend tests**, and deploy live step by step — written clearly without assuming prior Docker or DevOps experience.
 
 ---
 
@@ -8,7 +8,7 @@ Everything you need to run Quiz Royale on your own laptop, understand **why** ou
 1. [Final Production Architecture (Why Vercel + Backend Docker + Cloud PostgreSQL?)](#1-final-production-architecture-why-vercel--backend-docker--cloud-postgresql)
 2. [How to Run Everything on Your Laptop (Dev & Optional Local Docker)](#2-how-to-run-everything-on-your-laptop-dev--optional-local-docker)
 3. [Deployment & Container Files Explained Line-by-Line](#3-deployment--container-files-explained-line-by-line)
-4. [All 16 Automated Test Suites (`82` Tests Total)](#4-all-16-automated-test-suites-82-tests-total)
+4. [All 16 Automated Test Suites (`87` Tests Total)](#4-all-16-automated-test-suites-87-tests-total)
 5. [Step-by-Step Guide: How to Deploy Now (`Cloud PostgreSQL + Backend Docker + Vercel`)](#5-step-by-step-guide-how-to-deploy-now-cloud-postgresql--backend-docker--vercel)
 6. [Complete Environment Variable Guide & Pre-Launch Checklist](#6-complete-environment-variable-guide--pre-launch-checklist)
 7. [Alternative Self-Hosted Option: Single Linux VPS (`Docker + Caddy`)](#7-alternative-self-hosted-option-single-linux-vps-docker--caddy)
@@ -97,7 +97,7 @@ Runs the production Java 25 container locally against whatever `DB_URL`, `JWT_SE
 
 ---
 
-## 4. All 16 Automated Test Suites (`82` Tests Total)
+## 4. All 16 Automated Test Suites (`87` Tests Total)
 
 Always run all backend tests and frontend TypeScript + Vite build before pushing to deploy:
 ```powershell
@@ -108,7 +108,7 @@ cd "E:\Quiz Royale\frontend"
 npm.cmd run build
 ```
 
-### Every Test File Explained (`82` `@Test` Methods)
+### Every Test File Explained (`87` `@Test` Methods)
 
 | Test Suite | How It Runs | Tests | What It Checks |
 |---|---|---|---|
@@ -116,33 +116,31 @@ npm.cmd run build
 | `AuthAndUserIntegrationTest` | `@SpringBootTest` + `MockMvc` | `5` | `/api/auth/health`, missing/invalid JWT rejection (`401`), weak password & `@Valid` form errors (`400`), register -> role-checked login (`PLAYER` / `ADMIN` tab `403` guard) -> `/api/users/me` flow |
 | `AdminQuestionIntegrationTest` | `@SpringBootTest` + `MockMvc` | `3` | `ADMIN` vs `PLAYER` access rules, create/edit/delete lifecycle + `409` duplicate check, bad input errors |
 | `QuestionCatalogAndImportIntegrationTest` | `@SpringBootTest` + `MockMvc` | `3` | `/api/questions/categories` difficulty breakdown counts, `/api/admin/questions/import` valid upload & empty file `400` |
-| `PracticeIntegrationTest` | `@SpringBootTest` + `MockMvc` | `2` | `UNTIMED` drill & stats surviving admin question deletion (Snapshot Pattern!), `TIMED` deadline expiration & other-user `403` block |
-| `BattleIntegrationTest` | `@SpringBootTest(RANDOM_PORT)` + real STOMP WebSockets | `4` | Live self-paced REST + WebSocket battle (`MATCH_STARTED`, 1-step `POST /next` `{ selectedOption }` locking without option auto-lock, legacy STOMP `/answer`, duplicate rejection, flat `+100` scoring + unlocked `review[]`), `5s` whole-battle timeout finalizing unfinished players, plus mid-match Wi-Fi drop reconnect recovery & `1s` grace cancellation |
+| `PracticeIntegrationTest` | `@SpringBootTest` + `MockMvc` | `3` | `UNTIMED` drill & stats surviving admin question deletion (Snapshot Pattern!), `TIMED` deadline expiration & other-user `403` block, and unseen-first non-repeating consecutive sessions |
+| `BattleIntegrationTest` | `@SpringBootTest(RANDOM_PORT)` + real STOMP WebSockets | `5` | Live self-paced REST + WebSocket battle (`MATCH_STARTED`, spoiler-free `questions[]`, 1-step `POST /next` `{ selectedOption }` locking without option auto-lock, legacy STOMP `/answer`, duplicate rejection, flat `+100` scoring + unlocked `review[]`), `5s` whole-battle timeout finalizing unfinished players, mid-match Wi-Fi drop reconnect recovery & `1s` grace cancellation, plus unseen-first non-repeating consecutive battles |
 | `WebSocketFoundationIntegrationTest` | `@SpringBootTest(RANDOM_PORT)` + `WebSocketStompClient` | `2` | Rejecting missing/bad JWT on STOMP `CONNECT` + verifying `/app/ping -> /topic/pong` and `/app/ping/private -> /user/queue/reply` |
 | `QuestionRepositoryTest` | `@DataJpaTest` | `4` | Auto timestamps, edit duplicate check, 4 category/difficulty queries, hard delete |
-| `QuestionImportServiceTest` | `@DataJpaTest` | `4` | Imports real `questions-seed.csv` checking **exact 200 questions** (`DSA=30, JAVA=30, PYTHON=20, CPP=20, OOPS=20, DBMS=20, OPERATING_SYSTEMS=20, COMPUTER_NETWORKS=20, SYSTEM_DESIGN=20`) + running import a second time skips all duplicates (`0` imported, `200` dupes), malformed quotes/BOM/same-file duplicates + `C++`/`OS`/`OOP` aliases, bad header `400`, `parseCsvLine` quotes & commas |
+| `QuestionImportServiceTest` | `@DataJpaTest` | `6` | Imports real `questions-seed.csv` (`200` questions across `9` subjects, skipping duplicates on re-run), imports `quiz-royale-template.csv` (`9` rows covering all `9` backend categories), malformed quotes/BOM/duplicates + aliases (`C++`/`OS`/`OOP`/`CN`/`SYS_DESIGN`/`DB`), bad header `400`, `parseCsvLine` quotes & commas |
 | `DataInitializerTest` | Mockito Unit Test | `4` | Verifies local seeding (`seedQuestions=true`), skipping CSV auto-seed in production (`seedQuestions=false`), creating `ADMIN` from env vars, skipping duplicate emails, and rejecting weak `ADMIN_PASSWORD` when enforced in `prod` |
 | `PostgresUrlNormalizerTest` | Unit + Spring Binding Test | `7` | Verifies `PostgresUrlNormalizer` and `DatabaseUrlConfig` convert `postgres://`, `postgresql://`, and `jdbc:postgresql://user:pass@...` URLs into clean `org.postgresql.Driver`-accepted JDBC URLs (preserving `+`, decoding `%XX`, untouched H2 URLs, and respecting explicit `DB_USER` / `DB_PASSWORD` overrides) |
 | `JwtServiceTest` | Plain Java | `4` | Token creation plus tampered, malformed, and expired token rejection |
 | `UserServiceTest` | Mockito Unit Test | `13` | Username trim + email lowercase, strong password + username-substring guards (`400`), BCrypt hash, conflict checks, login by username or email, wrong password `401`, `expectedRole` `403` guards (`PLAYER` vs `ADMIN`), user lookup |
-| `QuestionServiceTest` | Mockito Unit Test | `8` | Spacing cleanup, duplicate checks, 4 filter query routes, missing `404`, single-query subject summaries |
+| `QuestionServiceTest` | Mockito Unit Test | `9` | Spacing cleanup, duplicate checks, 4 filter query routes, missing `404`, single-query subject summaries, `selectQuestionsPrioritizingUnseen` unseen-first + oldest-seen ordering |
 | `PracticeServiceTest` | Mockito Unit Test | `7` | Default `180s` timed mode hiding scores/answers until `COMPLETED`, too-few-questions `400`, spoiler-free stats + duplicate `409`, 1-click `nextQuestion` advancement & review unlock, expired `TIMED` session auto-completion, owner `403` |
 | `BattleServiceTest` | Mockito Unit Test | `11` | Room creation (`25Q` / `180s`), full room `409`, host-only / `>=2` / ready checks, host handoff on leave, cancel broadcast, invalid payload ack rejection, flat `+100` scoring + masked live ack/leaderboard, `advanceQuestion` 1-step `BattleNextRequest` submit+lock+advance, unanswered `400` & completion |
 
 #### How These Test Types Work (Fast vs. Full End-to-End)
-- **Plain Java, Config & Mockito Tests (`JwtServiceTest`, `DataInitializerTest`, `PostgresUrlNormalizerTest`, `*ServiceTest` — `54` tests):** Replace SQL repositories with fake Mockito objects or isolated Spring property binding contexts. Runs in milliseconds without starting Tomcat or a live DB server.
-- **Database Tests (`QuestionRepositoryTest`, `QuestionImportServiceTest` — `8` tests):** `@DataJpaTest` starts **only** Hibernate + in-memory H2 SQL (`create-drop`) to verify real SQL queries and CSV saving.
-- **Full HTTP Integration Tests (`13` tests):** `@SpringBootTest` + `@AutoConfigureMockMvc` boots the whole app and sends simulated HTTP requests through Spring Security + SQL via `MockMvc`.
-- **Live WebSocket Integration Tests (`7` tests incl. boot smoke test):** `@SpringBootTest(webEnvironment = RANDOM_PORT)` starts embedded Tomcat on a random port and opens real `WebSocketStompClient` connections (`BattleIntegrationTest Lines 59–61` shortens `battle.disconnect-grace-seconds=1` so reconnect/cancellation timing tests finish quickly). All integration suites clean up rows in `@AfterEach`.
+- **Plain Java, Config & Mockito Tests (`JwtServiceTest`, `DataInitializerTest`, `PostgresUrlNormalizerTest`, `*ServiceTest` — `55` tests):** Replace SQL repositories with fake Mockito objects or isolated Spring property binding contexts. Runs in milliseconds without starting Tomcat or a live DB server.
+- **Database Tests (`QuestionRepositoryTest`, `QuestionImportServiceTest` — `10` tests):** `@DataJpaTest` starts **only** Hibernate + in-memory H2 SQL (`create-drop`) to verify real SQL queries and CSV saving.
+- **Full HTTP Integration Tests (`14` tests):** `@SpringBootTest` + `@AutoConfigureMockMvc` boots the whole app and sends simulated HTTP requests through Spring Security + SQL via `MockMvc`.
+- **Live WebSocket Integration Tests (`8` tests incl. boot smoke test):** `@SpringBootTest(webEnvironment = RANDOM_PORT)` starts embedded Tomcat on a random port and opens real `WebSocketStompClient` connections (`BattleIntegrationTest Lines 59–61` shortens `battle.disconnect-grace-seconds=1` so reconnect/cancellation timing tests finish quickly). All integration suites clean up rows in `@AfterEach`.
 
 ---
 
 ## 5. Step-by-Step Guide: How to Deploy Now (`Cloud PostgreSQL + Backend Docker + Vercel`)
 
-Follow this exact order because **Backend needs PostgreSQL's URL first**, **Vercel needs Backend's public URL at build time**, and **Backend needs Vercel's exact URL for CORS at the end**.
-
 ### Step 0 — Push Latest Code to GitHub
-Confirm `.\gradlew.bat clean test` (`82` tests) and `npm.cmd run build` pass locally, then commit and push your repository to GitHub (Vercel and Render/Railway deploy straight from your GitHub repo).
+Confirm `.\gradlew.bat clean test` (`87` tests) and `npm.cmd run build` pass locally, then commit and push your repository to GitHub (Vercel and Render/Railway deploy straight from your GitHub repo).
 
 ### Step 1 — Create Your Cloud PostgreSQL Database (**Neon**, **Supabase**, or **Render PostgreSQL**)
 1. Sign in to [Neon](https://neon.tech) (free tier stays available) or Render/Railway PostgreSQL and create a new PostgreSQL database (e.g., `quiz_royale`).
@@ -218,7 +216,7 @@ Expected output: `{"status":"UP"}`.
 
 ### Step 6 — Live Verification Checklist (Run Right After Deploying)
 1. **Health Check:** Open `https://<your-backend-domain>/api/auth/health` → confirms `{"status":"UP"}`.
-2. **Admin Login & CSV Question Upload:** Open your Vercel URL, sign in with your `ADMIN_USERNAME` + `ADMIN_PASSWORD`, open **Admin Bank**, click **Download Template** (`quiz-royale-template.csv`) or add questions manually, and upload your CSV into Cloud PostgreSQL.
+2. **Admin Login & CSV Question Upload:** Open your Vercel URL, sign in with your `ADMIN_USERNAME` + `ADMIN_PASSWORD`, open **Admin Bank**, click **Download CSV Template** (`quiz-royale-template.csv`) or add questions manually, and upload your CSV into Cloud PostgreSQL.
 3. **Solo Practice:** Start an Untimed or Timed practice session using your uploaded questions and refresh the page mid-quiz to confirm state restores cleanly from PostgreSQL (`vercel.json` + `PracticePage`).
 4. **Live WebSocket (`wss://`) Check:** Visit `/socket-test` (`SocketTestPage`), confirm green **`STOMP Connected`**, and click Broadcast + Private Ping buttons.
 5. **2-Browser Live Battle Test:** Open Chrome normal window (Player 1) + Incognito window (Player 2), create a room, mark ready, start, answer, click `Next`, and verify final podium rankings + full answer review!
@@ -269,7 +267,7 @@ Expected output: `{"status":"UP"}`.
 - [ ] Strong Base64 `JWT_SECRET` (`>= 32` bytes) and strong `ADMIN_PASSWORD` set
 - [ ] `VITE_API_BASE_URL=https://<backend-domain>` (no trailing `/`) set on Vercel before building
 - [ ] `CORS_ALLOWED_ORIGINS=https://<your-app>.vercel.app` (no trailing `/`) updated on backend
-- [ ] `.\gradlew.bat clean test` (`82` tests) and `npm.cmd run build` pass
+- [ ] `.\gradlew.bat clean test` (`87` tests) and `npm.cmd run build` pass
 
 ---
 
@@ -293,4 +291,4 @@ If you ever decide to self-host the backend + PostgreSQL on a single Linux VPS (
 | WebSocket closes immediately on `CONNECT` | Missing/expired JWT (`JwtStompAuthInterceptor` rejected STOMP `CONNECT`), `CORS_ALLOWED_ORIGINS` missing Vercel origin (`setAllowedOriginPatterns`), or using `ws://` from an `https://` page |
 | WebSocket disconnects every `~60s` behind custom VPS proxy | Proxy idle limit hit — ensure WebSocket `Upgrade` headers and long read/send timeouts (`3600s`) are enabled on any custom VPS proxy |
 | CSV upload says `Missing required upload part 'file'` | FormData key must be named `"file"` (matches `@RequestParam("file")` in `AdminQuestionController`) |
-| Question bank starts empty (`0` questions) in production | Expected! `SEED_QUESTIONS` defaults to `false` in `application-prod.properties` so you can add/upload your own questions via **Admin Bank → Download Template / Upload CSV** (set `SEED_QUESTIONS=true` only if you want starter CSV rows loaded when `questions` is empty) |
+| Question bank starts empty (`0` questions) in production | Expected! `SEED_QUESTIONS` defaults to `false` in `application-prod.properties` so you can add/upload your own questions via **Admin Bank → Download CSV Template / Upload CSV** (set `SEED_QUESTIONS=true` only if you want starter CSV rows loaded when `questions` is empty) |

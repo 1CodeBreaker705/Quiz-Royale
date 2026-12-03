@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Navbar } from './components/Navbar';
 import { ui } from './components/ui';
@@ -11,15 +11,40 @@ import { DashboardPage } from './pages/DashboardPage';
 import { PracticePage } from './pages/PracticePage';
 import { SocketTestPage } from './pages/SocketTestPage';
 
+function SessionRestoreFallback({ onCancel }: { onCancel: () => void }) {
+  const [slow, setSlow] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSlow(true), 2500);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  return (
+    <main className={ui.pageNarrow}>
+      <div className={`${ui.card} grid gap-3`}>
+        <div className="font-semibold">Checking your saved session...</div>
+        {slow && (
+          <>
+            <p className="m-0 text-sm text-[#5d5368] dark:text-[#afa4be]">
+              Waiting for the backend server to respond (free cloud instances can take ~30–50s to wake from sleep).
+            </p>
+            <div>
+              <button type="button" className={`${ui.btnBase} ${ui.btnSm} ${ui.btnSecondary}`} onClick={onCancel}>
+                Go to Sign In Instead
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </main>
+  );
+}
+
 function RequireAuth({ children, adminOnly = false }: { children: ReactNode; adminOnly?: boolean }) {
-  const { user, loading } = useAuth();
+  const { user, loading, logout } = useAuth();
 
   if (loading) {
-    return (
-      <main className={ui.page}>
-        <div className={ui.card}>Restoring session...</div>
-      </main>
-    );
+    return <SessionRestoreFallback onCancel={logout} />;
   }
   if (!user) {
     return <Navigate to="/auth" replace />;

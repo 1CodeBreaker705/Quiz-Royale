@@ -1,6 +1,8 @@
 package com.quizroyale.quiz_royale;
 
 import com.quizroyale.quiz_royale.dto.practice.PracticeAnswerRequest;
+import com.quizroyale.quiz_royale.dto.practice.PracticeQuestionView;
+import com.quizroyale.quiz_royale.dto.practice.PracticeSessionResponse;
 import com.quizroyale.quiz_royale.dto.practice.StartPracticeRequest;
 import com.quizroyale.quiz_royale.entities.practice.PracticeSession;
 import com.quizroyale.quiz_royale.entities.practice.PracticeSession.PracticeMode;
@@ -28,6 +30,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -128,7 +132,9 @@ class PracticeIntegrationTest {
                 .andExpect(jsonPath("$.totalQuestions").value(2))
                 .andExpect(jsonPath("$.score").value(0))
                 .andExpect(jsonPath("$.review.length()").value(0))
-                .andExpect(jsonPath("$.questions").doesNotExist())
+                .andExpect(jsonPath("$.questions.length()").value(2))
+                .andExpect(jsonPath("$.questions[1].correctOption").doesNotExist())
+                .andExpect(jsonPath("$.questions[1].explanation").doesNotExist())
                 .andExpect(jsonPath("$.currentQuestion.questionNumber").value(1))
                 .andExpect(jsonPath("$.currentQuestion.correctOption").doesNotExist())
                 .andExpect(jsonPath("$.currentQuestion.explanation").doesNotExist())
@@ -255,5 +261,47 @@ class PracticeIntegrationTest {
         PracticeSession updated = practiceSessionRepository.findById(sessionId).orElseThrow();
         assertThat(updated.getStatus()).isEqualTo(PracticeSession.PracticeStatus.COMPLETED);
         assertThat(updated.getScore()).isEqualTo(1);
+    }
+
+    @Test
+    void consecutiveSessions_prioritizeUnseenQuestionsFirst() throws Exception {
+        questionRepository.save(new Question(
+                "DSA Extra Q3?", "A3", "B3", "C3", "D3",
+                OptionChoice.A, "Exp3", Category.DSA, Difficulty.EASY
+        ));
+        questionRepository.save(new Question(
+                "DSA Extra Q4?", "A4", "B4", "C4", "D4",
+                OptionChoice.B, "Exp4", Category.DSA, Difficulty.MEDIUM
+        ));
+
+        StartPracticeRequest req = new StartPracticeRequest(Category.DSA, null, 2, PracticeMode.UNTIMED, null);
+        MvcResult firstRaw = mockMvc.perform(post("/api/practice/start")
+                        .header("Authorization", "Bearer " + playerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(req)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        PracticeSessionResponse first = objectMapper.readValue(
+                firstRaw.getResponse().getContentAsString(), PracticeSessionResponse.class
+        );
+        Set<String> seenInFirst = first.questions().stream()
+                .map(PracticeQuestionView::questionText)
+                .collect(Collectors.toSet());
+        assertThat(seenInFirst).hasSize(2);
+
+        MvcResult secondRaw = mockMvc.perform(post("/api/practice/start")
+                        .header("Authorization", "Bearer " + playerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(req)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        PracticeSessionResponse second = objectMapper.readValue(
+                secondRaw.getResponse().getContentAsString(), PracticeSessionResponse.class
+        );
+        Set<String> seenInSecond = second.questions().stream()
+                .map(PracticeQuestionView::questionText)
+                .collect(Collectors.toSet());
+        assertThat(seenInSecond).hasSize(2);
+        assertThat(seenInSecond).doesNotContainAnyElementsOf(seenInFirst);
     }
 }

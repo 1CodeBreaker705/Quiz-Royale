@@ -55,9 +55,14 @@ public class PracticeService {
             );
         }
 
-        List<Question> shuffled = new ArrayList<>(matchingQuestions);
-        Collections.shuffle(shuffled);
-        List<Question> selected = shuffled.subList(0, request.questionCount());
+        Map<Long, Instant> lastSeen = QuestionService.toLastSeenMap(
+                practiceSessionRepository.findSeenQuestionTimestampsByUserId(currentUser.getId())
+        );
+        List<Question> selected = QuestionService.selectQuestionsPrioritizingUnseen(
+                matchingQuestions,
+                request.questionCount(),
+                lastSeen
+        );
 
         Integer durationSeconds = null;
         Instant now = Instant.now();

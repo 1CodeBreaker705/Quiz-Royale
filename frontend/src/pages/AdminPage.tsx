@@ -176,7 +176,15 @@ export function AdminPage() {
   const downloadTemplate = () => {
     const sample =
       'questionText,optionA,optionB,optionC,optionD,correctOption,explanation,category,difficulty\n' +
-      '"What is the worst-case time complexity of QuickSort?","O(n)","O(n log n)","O(n^2)","O(log n)",C,"Unbalanced pivots degrade QuickSort to quadratic time.",DSA,MEDIUM\n';
+      '"What is the worst-case time complexity of QuickSort when the pivot is always an extreme element?","O(n)","O(n log n)","O(n^2)","O(log n)",C,"Choosing the smallest or largest pivot reduces each partition by only 1 element, resulting in quadratic work.",DSA,MEDIUM\n' +
+      '"Which Java keyword prevents a class from being subclassed?","static","final","abstract","volatile",B,"Marking a Java class final stops inheritance cleanly at compile time.",JAVA,EASY\n' +
+      '"Which Python data structure preserves insertion order and rejects duplicate keys?","list","tuple","dict","set",C,"Python dictionaries preserve key insertion order and ensure every key appears once.",PYTHON,MEDIUM\n' +
+      '"What C++ keyword guarantees a null pointer literal without converting ambiguously to an integer?","NULL","void","nullptr","constexpr",C,"nullptr has its own pointer type std::nullptr_t and avoids integer overload ambiguity.",CPP,EASY\n' +
+      '"Which OOP principle hides internal state behind controlled public methods?","Inheritance","Polymorphism","Encapsulation","Overloading",C,"Encapsulation bundles data and methods while restricting direct external mutation.",OOPS,EASY\n' +
+      '"Which ACID property guarantees that committed database changes survive crashes?","Atomicity","Consistency","Isolation","Durability",D,"Durability ensures committed transactions stay persisted even after power loss or restart.",DBMS,MEDIUM\n' +
+      '"Which CPU scheduling state applies to a process waiting on disk I/O completion?","Running","Blocked / Waiting","Ready","Terminated",B,"A process awaiting I/O cannot run on the CPU until the device interrupt marks it ready again.",OPERATING_SYSTEMS,EASY\n' +
+      '"Which HTTP status code indicates a WebSocket connection upgrade succeeded?","200 OK","101 Switching Protocols","204 No Content","302 Found",B,"The server responds with 101 Switching Protocols when upgrading HTTP to full-duplex WebSocket.",COMPUTER_NETWORKS,MEDIUM\n' +
+      '"Which component distributes incoming client requests evenly across multiple backend servers?","Load Balancer","Message Broker","Write-Ahead Log","Consistent Ring",A,"A load balancer sits in front of backend instances to spread traffic and handle health checks.",SYSTEM_DESIGN,HARD\n';
     const blob = new Blob([sample], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -213,9 +221,17 @@ export function AdminPage() {
           </h2>
           <button type="button" className={`${ui.btnBase} ${ui.btnSm} ${ui.btnSecondary}`} onClick={downloadTemplate}>
             <Download size={14} />
-            <span>Sample CSV</span>
+            <span>Download CSV Template</span>
           </button>
         </div>
+
+        <p className="mt-0 mb-3 text-[12.5px] leading-relaxed text-[#5d5368] dark:text-[#afa4be]">
+          Required columns: <span className="font-mono">questionText, optionA, optionB, optionC, optionD, correctOption, explanation, category, difficulty</span>.
+          Valid <span className="font-mono">category</span> values:{' '}
+          <span className="font-mono">{CATEGORIES.join(', ')}</span> ·{' '}
+          <span className="font-mono">correctOption</span>: <span className="font-mono">A..D</span> ·{' '}
+          <span className="font-mono">difficulty</span>: <span className="font-mono">EASY, MEDIUM, HARD</span>.
+        </p>
 
         <form onSubmit={handleCsvUpload} className="flex flex-wrap items-center gap-3">
           <input

@@ -224,6 +224,15 @@ public class QuestionImportService {
         if ("OOP".equals(normalized) || "OBJECT_ORIENTED_PROGRAMMING".equals(normalized)) {
             return Category.OOPS;
         }
+        if ("CN".equals(normalized) || "NETWORKS".equals(normalized) || "NETWORKING".equals(normalized)) {
+            return Category.COMPUTER_NETWORKS;
+        }
+        if ("SYS_DESIGN".equals(normalized) || "SYSTEMS_DESIGN".equals(normalized)) {
+            return Category.SYSTEM_DESIGN;
+        }
+        if ("DB".equals(normalized) || "DATABASE".equals(normalized) || "DATABASES".equals(normalized)) {
+            return Category.DBMS;
+        }
         try {
             return Category.valueOf(normalized);
         } catch (IllegalArgumentException e) {

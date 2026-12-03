@@ -45,9 +45,11 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Type;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -348,15 +350,15 @@ class BattleIntegrationTest {
         aliceStomp.send("/app/room/" + roomCode + "/start", new byte[0]);
         awaitEvent(bobEvents, EventType.MATCH_STARTED, 5);
 
-        // Active room returns only the current question (no preloaded question list or answers) so options can toggle freely
+        // Active room returns spoiler-free questions[] (without correctOption/explanation) for instant Next transitions
         MvcResult aliceRaw = mockMvc.perform(get("/api/battle/rooms/" + roomCode)
                         .header("Authorization", "Bearer " + aliceToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.questions").doesNotExist())
-                .andExpect(jsonPath("$.currentQuestion.questionNumber").value(1))
-                .andExpect(jsonPath("$.currentQuestion.alreadyAnswered").value(false))
-                .andExpect(jsonPath("$.currentQuestion.correctOption").doesNotExist())
-                .andExpect(jsonPath("$.currentQuestion.explanation").doesNotExist())
+                .andExpect(jsonPath("$.questions.length()").value(2))
+                .andExpect(jsonPath("$.questions[0].alreadyAnswered").value(false))
+                .andExpect(jsonPath("$.questions[1].alreadyAnswered").value(false))
+                .andExpect(jsonPath("$.questions[0].correctOption").doesNotExist())
+                .andExpect(jsonPath("$.questions[1].explanation").doesNotExist())
                 .andReturn();
         BattleRoomStateResponse aliceState1 = objectMapper.readValue(
                 aliceRaw.getResponse().getContentAsString(), BattleRoomStateResponse.class
@@ -369,22 +371,17 @@ class BattleIntegrationTest {
                         .content("{}"))
                 .andExpect(status().isBadRequest());
 
-        OptionChoice aQ1 = answersByQuestionText.get(aliceState1.currentQuestion().questionText());
+        OptionChoice aQ1 = answersByQuestionText.get(aliceState1.questions().get(0).questionText());
+        OptionChoice aQ2 = answersByQuestionText.get(aliceState1.questions().get(1).questionText());
 
         // Single POST /next registers & locks Q1, moves Alice to Q2, broadcasts masked progress
-        MvcResult aliceNextRaw = mockMvc.perform(post("/api/battle/rooms/" + roomCode + "/next")
+        mockMvc.perform(post("/api/battle/rooms/" + roomCode + "/next")
                         .header("Authorization", "Bearer " + aliceToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(new BattleNextRequest(aQ1))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("IN_PROGRESS"))
-                .andExpect(jsonPath("$.currentQuestion.questionNumber").value(2))
-                .andExpect(jsonPath("$.currentQuestion.alreadyAnswered").value(false))
-                .andReturn();
-        BattleRoomStateResponse aliceState2 = objectMapper.readValue(
-                aliceNextRaw.getResponse().getContentAsString(), BattleRoomStateResponse.class
-        );
-        OptionChoice aQ2 = answersByQuestionText.get(aliceState2.currentQuestion().questionText());
+                .andExpect(jsonPath("$.currentQuestion.questionNumber").value(2));
 
         BattleRoomEvent progress = awaitEvent(bobEvents, EventType.PROGRESS_UPDATED, 5);
         assertThat(progress.leaderboard()).allSatisfy(entry -> assertThat(entry.score()).isZero());
@@ -400,21 +397,17 @@ class BattleIntegrationTest {
 
         // Bob finishes Q1 (wrong) and Q2 (wrong) via 1-click /next -> match completes cleanly
         BattleRoomStateResponse bobState1 = fetchRoomState(roomCode, bobToken);
-        OptionChoice bQ1Correct = answersByQuestionText.get(bobState1.currentQuestion().questionText());
+        OptionChoice bQ1Correct = answersByQuestionText.get(bobState1.questions().get(0).questionText());
+        OptionChoice bQ2Correct = answersByQuestionText.get(bobState1.questions().get(1).questionText());
         OptionChoice bQ1Wrong = (bQ1Correct == OptionChoice.A) ? OptionChoice.D : OptionChoice.A;
+        OptionChoice bQ2Wrong = (bQ2Correct == OptionChoice.A) ? OptionChoice.D : OptionChoice.A;
 
-        MvcResult bobNextRaw = mockMvc.perform(post("/api/battle/rooms/" + roomCode + "/next")
+        mockMvc.perform(post("/api/battle/rooms/" + roomCode + "/next")
                         .header("Authorization", "Bearer " + bobToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(new BattleNextRequest(bQ1Wrong))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.currentQuestion.questionNumber").value(2))
-                .andReturn();
-        BattleRoomStateResponse bobState2 = objectMapper.readValue(
-                bobNextRaw.getResponse().getContentAsString(), BattleRoomStateResponse.class
-        );
-        OptionChoice bQ2Correct = answersByQuestionText.get(bobState2.currentQuestion().questionText());
-        OptionChoice bQ2Wrong = (bQ2Correct == OptionChoice.A) ? OptionChoice.D : OptionChoice.A;
+                .andExpect(jsonPath("$.currentQuestion.questionNumber").value(2));
 
         mockMvc.perform(post("/api/battle/rooms/" + roomCode + "/next")
                         .header("Authorization", "Bearer " + bobToken)
@@ -556,6 +549,65 @@ class BattleIntegrationTest {
                         .header("Authorization", "Bearer " + aliceToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CANCELLED"));
+    }
+
+    @Test
+    void consecutiveBattles_prioritizeUnseenQuestionsAcrossRooms() throws Exception {
+        questionRepository.save(new Question(
+                "Which algorithm builds a Minimum Spanning Tree greedily edge by edge?",
+                "Kruskal", "Dijkstra", "BFS", "KMP",
+                OptionChoice.A, "Kruskal picks minimum weight edges without forming cycles.",
+                Category.DSA, Difficulty.EASY
+        ));
+        questionRepository.save(new Question(
+                "What traversal uses a FIFO queue on a graph?",
+                "DFS", "BFS", "Inorder", "Postorder",
+                OptionChoice.B, "Breadth-first search visits level by level using a queue.",
+                Category.DSA, Difficulty.EASY
+        ));
+
+        BattleRoomStateResponse room1 = startQuickTwoPlayerRoom();
+        Set<String> match1Questions = room1.questions().stream()
+                .map(BattleQuestionView::questionText)
+                .collect(Collectors.toSet());
+        assertThat(match1Questions).hasSize(2);
+
+        // Cancel room 1 and launch match 2 immediately: unseen Q3/Q4 must be selected before repeating Q1/Q2
+        mockMvc.perform(post("/api/battle/rooms/" + room1.roomCode() + "/cancel")
+                        .header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isOk());
+
+        BattleRoomStateResponse room2 = startQuickTwoPlayerRoom();
+        Set<String> match2Questions = room2.questions().stream()
+                .map(BattleQuestionView::questionText)
+                .collect(Collectors.toSet());
+        assertThat(match2Questions).hasSize(2);
+        assertThat(match2Questions).doesNotContainAnyElementsOf(match1Questions);
+    }
+
+    private BattleRoomStateResponse startQuickTwoPlayerRoom() throws Exception {
+        CreateRoomRequest createRequest = new CreateRoomRequest(Category.DSA, Difficulty.EASY, 2, 180, 2);
+        MvcResult createResult = mockMvc.perform(post("/api/battle/rooms")
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(createRequest)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String roomCode = objectMapper.readTree(createResult.getResponse().getContentAsString()).get("roomCode").asText();
+
+        mockMvc.perform(post("/api/battle/rooms/" + roomCode + "/join")
+                        .header("Authorization", "Bearer " + bobToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/battle/rooms/" + roomCode + "/ready")
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new ReadyToggleRequest(true))))
+                .andExpect(status().isOk());
+        MvcResult startedRaw = mockMvc.perform(post("/api/battle/rooms/" + roomCode + "/start")
+                        .header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readValue(startedRaw.getResponse().getContentAsString(), BattleRoomStateResponse.class);
     }
 
     private BattleRoomStateResponse fetchRoomState(String roomCode, String token) throws Exception {

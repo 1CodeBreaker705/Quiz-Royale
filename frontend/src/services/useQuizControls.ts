@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import type { OptionChoice } from '../types/api';
 
 /**
@@ -40,4 +40,61 @@ export function useQuizHotkeys({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [enabled, canNext, onSelect, onNext]);
+}
+
+/**
+ * Serializes per-question server submissions in a FIFO promise chain so Next Question transitions
+ * immediately in the UI while answer locking and recording complete sequentially in the background.
+ */
+export function useSerializedStepQueue() {
+  const queueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingCountRef = useRef<number>(0);
+  const generationRef = useRef<number>(0);
+
+  const resetQueue = useCallback(() => {
+    generationRef.current += 1;
+    pendingCountRef.current = 0;
+    queueRef.current = Promise.resolve();
+    return generationRef.current;
+  }, []);
+
+  const hasPending = useCallback(() => pendingCountRef.current > 0, []);
+
+  const getGeneration = useCallback(() => generationRef.current, []);
+
+  const awaitQueue = useCallback(() => queueRef.current.catch(() => {}), []);
+
+  const enqueueStep = useCallback(
+    <T>(
+      task: () => Promise<T>,
+      handlers: {
+        onSuccess: (result: T) => boolean | void;
+        onFailure: (err: unknown) => Promise<void> | void;
+      }
+    ) => {
+      const generation = generationRef.current;
+      pendingCountRef.current += 1;
+      queueRef.current = queueRef.current.then(async () => {
+        if (generationRef.current !== generation) return;
+        try {
+          const result = await task();
+          if (generationRef.current !== generation) return;
+          pendingCountRef.current = Math.max(0, pendingCountRef.current - 1);
+          const stopQueue = handlers.onSuccess(result);
+          if (stopQueue) {
+            generationRef.current += 1;
+            pendingCountRef.current = 0;
+          }
+        } catch (err) {
+          if (generationRef.current !== generation) return;
+          generationRef.current += 1;
+          pendingCountRef.current = 0;
+          await handlers.onFailure(err);
+        }
+      });
+    },
+    []
+  );
+
+  return { resetQueue, hasPending, getGeneration, awaitQueue, enqueueStep };
 }

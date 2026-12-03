@@ -14,16 +14,15 @@ import {
   Wifi,
   WifiOff,
   XCircle,
-  Zap,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ToastBanner, type ToastItem } from '../components/ToastBanner';
 import { ui } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { ApiError, battleApi } from '../services/api';
 import { useBattleSocket } from '../services/useBattleSocket';
-import { useQuizHotkeys } from '../services/useQuizControls';
+import { useQuizHotkeys, useSerializedStepQueue } from '../services/useQuizControls';
 import type {
   BattleLeaderboardEntry,
   BattleQuestionView,
@@ -152,6 +151,8 @@ export function BattleRoomPage() {
   const navigate = useNavigate();
 
   const [room, setRoom] = useState<BattleRoomStateResponse | null>(null);
+  const [questions, setQuestions] = useState<BattleQuestionView[]>([]);
+  const [displayIndex, setDisplayIndex] = useState<number>(0);
   const [leaderboard, setLeaderboard] = useState<BattleLeaderboardEntry[]>([]);
   const [selectedOption, setSelectedOption] = useState<OptionChoice | null>(null);
   const [remainingSec, setRemainingSec] = useState<number>(0);
@@ -160,7 +161,13 @@ export function BattleRoomPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [submittingFinal, setSubmittingFinal] = useState(false);
+
+  const displayIndexRef = useRef(0);
+  displayIndexRef.current = displayIndex;
+  const questionsLengthRef = useRef(0);
+  questionsLengthRef.current = questions.length;
+  const { resetQueue, hasPending, getGeneration, awaitQueue, enqueueStep } = useSerializedStepQueue();
 
   const pushToast = useCallback((kind: ToastItem['kind'], text: string) => {
     const id = Date.now() + Math.random();
@@ -170,38 +177,77 @@ export function BattleRoomPage() {
     }, 4000);
   }, []);
 
-  const syncFromState = useCallback((state: BattleRoomStateResponse) => {
-    setRoom((prev) => {
-      const sameQuestion =
-        prev?.status === 'IN_PROGRESS' &&
-        state.status === 'IN_PROGRESS' &&
-        prev.currentQuestion?.questionNumber === state.currentQuestion?.questionNumber;
+  const syncFromState = useCallback(
+    (state: BattleRoomStateResponse, options?: { forceReset?: boolean }) => {
+      const forceReset = Boolean(options?.forceReset);
+      setRoom((prev) => {
+        if (state.status !== 'IN_PROGRESS' || state.viewerFinished) {
+          return state;
+        }
+        if (hasPending() && !forceReset && prev) {
+          return {
+            ...state,
+            questions: prev.questions.length > 0 ? prev.questions : state.questions,
+            currentQuestion: prev.currentQuestion ?? state.currentQuestion,
+          };
+        }
+        return state;
+      });
+      setLeaderboard(state.participants);
 
       if (state.status !== 'IN_PROGRESS' || state.viewerFinished) {
+        resetQueue();
+        setSubmittingFinal(false);
+        setQuestions([]);
+        setDisplayIndex(0);
         setSelectedOption(null);
-      } else if (state.currentQuestion?.selectedOption) {
-        setSelectedOption(state.currentQuestion.selectedOption);
-      } else if (!sameQuestion) {
-        setSelectedOption(null);
+        return;
       }
-      return state;
-    });
-    setLeaderboard(state.participants);
-  }, []);
+
+      const nextPool =
+        state.questions && state.questions.length > 0
+          ? state.questions
+          : state.currentQuestion
+            ? [state.currentQuestion]
+            : [];
+      if (nextPool.length > 0) {
+        setQuestions(nextPool);
+      }
+
+      if (forceReset) {
+        resetQueue();
+        setSubmittingFinal(false);
+      } else if (hasPending()) {
+        return;
+      }
+
+      const serverIndex = state.currentQuestion ? Math.max(0, state.currentQuestion.questionNumber - 1) : 0;
+      const activeQ = nextPool[serverIndex] ?? state.currentQuestion;
+      if (forceReset || questionsLengthRef.current === 0 || serverIndex !== displayIndexRef.current) {
+        setDisplayIndex(serverIndex);
+        setSelectedOption(activeQ?.selectedOption ?? null);
+      } else if (activeQ?.selectedOption) {
+        setSelectedOption(activeQ.selectedOption);
+      }
+    },
+    [hasPending, resetQueue]
+  );
 
   const loadRoom = useCallback(async () => {
     if (!normalizedCode) return;
+    resetQueue();
+    setSubmittingFinal(false);
     setLoading(true);
     setError(null);
     try {
       const state = await battleApi.getRoom(normalizedCode);
-      syncFromState(state);
+      syncFromState(state, { forceReset: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to load battle room');
     } finally {
       setLoading(false);
     }
-  }, [normalizedCode, syncFromState]);
+  }, [normalizedCode, resetQueue, syncFromState]);
 
   useEffect(() => {
     loadRoom();
@@ -224,10 +270,11 @@ export function BattleRoomPage() {
         setRoom((prev) => {
           const next = ev.room!;
           if (!prev) return next;
-          // Broadcast updates come with viewerUserId=null, so preserve this player's active question/review state
+          // Broadcast updates come with viewerUserId=null, so preserve this player's active question/pool/review state
           return {
             ...next,
             currentQuestion: next.status === 'IN_PROGRESS' ? prev.currentQuestion : null,
+            questions: next.status === 'IN_PROGRESS' ? prev.questions : [],
             viewerFinished: next.status === 'IN_PROGRESS' ? prev.viewerFinished : next.viewerFinished,
             review: next.status === 'COMPLETED' ? prev.review : [],
           };
@@ -235,21 +282,23 @@ export function BattleRoomPage() {
       }
 
       if (ev.type === 'MATCH_STARTED') {
-        battleApi.joinRoom(normalizedCode).then(syncFromState).catch(() => {});
+        battleApi.joinRoom(normalizedCode).then((s) => syncFromState(s, { forceReset: true })).catch(() => {});
       } else if (ev.type === 'MATCH_COMPLETED') {
-        setSubmitting(false);
+        resetQueue();
+        setSubmittingFinal(false);
         pushToast('success', ev.message);
-        battleApi.getRoom(normalizedCode).then(syncFromState).catch(() => {});
+        battleApi.getRoom(normalizedCode).then((s) => syncFromState(s, { forceReset: true })).catch(() => {});
       } else if (ev.type === 'PLAYER_DISCONNECTED') {
         pushToast('warn', ev.message);
       } else if (ev.type === 'PLAYER_RECONNECTED') {
         pushToast('success', ev.message);
       } else if (ev.type === 'ROOM_CANCELLED') {
-        setSubmitting(false);
+        resetQueue();
+        setSubmittingFinal(false);
         pushToast('error', ev.message);
       }
     },
-    [normalizedCode, pushToast, syncFromState]
+    [normalizedCode, pushToast, resetQueue, syncFromState]
   );
 
   const handleWsError = useCallback(
@@ -259,7 +308,7 @@ export function BattleRoomPage() {
     [pushToast]
   );
 
-  const { wsStatus, sendReady, sendStart, simulateDrop } = useBattleSocket({
+  const { wsStatus, sendReady, sendStart } = useBattleSocket({
     roomCode: normalizedCode,
     token,
     enabled: socketEnabled,
@@ -269,9 +318,12 @@ export function BattleRoomPage() {
 
   useEffect(() => {
     if (wsStatus === 'connected' && isParticipant) {
-      battleApi.joinRoom(normalizedCode).then(syncFromState).catch(() => {});
+      awaitQueue()
+        .then(() => battleApi.joinRoom(normalizedCode))
+        .then((s) => syncFromState(s))
+        .catch(() => {});
     }
-  }, [wsStatus, isParticipant, normalizedCode, syncFromState]);
+  }, [wsStatus, isParticipant, normalizedCode, awaitQueue, syncFromState]);
 
   useEffect(() => {
     if (!room || room.status !== 'IN_PROGRESS' || !room.matchDeadline) return;
@@ -283,13 +335,16 @@ export function BattleRoomPage() {
       setRemainingSec(nextSec);
       if (diff <= -800 && !fallbackTriggered) {
         fallbackTriggered = true;
-        battleApi.getRoom(normalizedCode).then(syncFromState).catch(() => {});
+        awaitQueue()
+          .then(() => battleApi.getRoom(normalizedCode))
+          .then((s) => syncFromState(s, { forceReset: true }))
+          .catch(() => {});
       }
     };
     tick();
     const timer = window.setInterval(tick, 250);
     return () => window.clearInterval(timer);
-  }, [room?.roomCode, room?.status, room?.matchDeadline, normalizedCode, syncFromState]);
+  }, [room?.roomCode, room?.status, room?.matchDeadline, normalizedCode, awaitQueue, syncFromState]);
 
   const me = leaderboard.find((p) => p.username === user?.username);
   const isHost = room?.hostUsername === user?.username;
@@ -358,6 +413,13 @@ export function BattleRoomPage() {
     }
   };
 
+  const activePool = useMemo(() => {
+    if (questions.length > 0) return questions;
+    return room?.currentQuestion ? [room.currentQuestion] : [];
+  }, [questions, room?.currentQuestion]);
+
+  const displayedQuestion = activePool[displayIndex] ?? room?.currentQuestion ?? null;
+
   const handleOptionSelect = useCallback(
     (opt: OptionChoice) => {
       if (
@@ -365,44 +427,108 @@ export function BattleRoomPage() {
         !room ||
         room.status !== 'IN_PROGRESS' ||
         room.viewerFinished ||
-        submitting ||
+        submittingFinal ||
         remainingSec <= 0 ||
-        !room.currentQuestion ||
-        room.currentQuestion.alreadyAnswered
+        !displayedQuestion ||
+        displayedQuestion.alreadyAnswered
       ) {
         return;
       }
       setSelectedOption(opt);
     },
-    [isParticipant, room, submitting, remainingSec]
+    [isParticipant, room, submittingFinal, remainingSec, displayedQuestion]
   );
 
   const handleNextClick = useCallback(async () => {
-    if (!room || room.status !== 'IN_PROGRESS' || !room.currentQuestion || submitting || remainingSec <= 0) return;
-    if (!room.currentQuestion.alreadyAnswered && !selectedOption) return;
+    if (!room || room.status !== 'IN_PROGRESS' || !displayedQuestion || submittingFinal || remainingSec <= 0) return;
+    if (!displayedQuestion.alreadyAnswered && !selectedOption) return;
 
-    setSubmitting(true);
-    try {
-      const choiceToSend = room.currentQuestion.alreadyAnswered ? undefined : (selectedOption ?? undefined);
-      const nextState = await battleApi.nextQuestion(normalizedCode, choiceToSend);
-      syncFromState(nextState);
-    } catch (err) {
-      pushToast('error', err instanceof ApiError ? err.message : 'Unable to advance question');
-    } finally {
-      setSubmitting(false);
+    const choiceToSend = displayedQuestion.alreadyAnswered ? undefined : (selectedOption ?? undefined);
+    const totalCount = room.questionCount || activePool.length;
+    const canAdvanceImmediately = displayIndex + 1 < totalCount && displayIndex + 1 < activePool.length;
+
+    if (canAdvanceImmediately) {
+      const nextIdx = displayIndex + 1;
+      const nextPrompt = activePool[nextIdx];
+      setDisplayIndex(nextIdx);
+      setSelectedOption(nextPrompt?.selectedOption ?? null);
+
+      enqueueStep(() => battleApi.nextQuestion(normalizedCode, choiceToSend), {
+        onSuccess: (nextState) => {
+          if (nextState.status === 'COMPLETED' || nextState.status === 'CANCELLED' || nextState.viewerFinished) {
+            syncFromState(nextState, { forceReset: true });
+            return true;
+          }
+          setRoom((prev) =>
+            prev
+              ? {
+                  ...nextState,
+                  questions: prev.questions.length > 0 ? prev.questions : nextState.questions,
+                  currentQuestion: prev.currentQuestion,
+                }
+              : nextState
+          );
+          setLeaderboard(nextState.participants);
+          return false;
+        },
+        onFailure: async (err) => {
+          pushToast('error', err instanceof ApiError ? err.message : 'Unable to save answer — syncing match state');
+          try {
+            const recovered = await battleApi.getRoom(normalizedCode);
+            syncFromState(recovered, { forceReset: true });
+          } catch {
+            // ignore recovery error
+          }
+        },
+      });
+      return;
     }
-  }, [room, submitting, remainingSec, selectedOption, normalizedCode, syncFromState, pushToast]);
+
+    const generation = getGeneration();
+    setSubmittingFinal(true);
+    try {
+      await awaitQueue();
+      if (getGeneration() !== generation) return;
+      const nextState = await battleApi.nextQuestion(normalizedCode, choiceToSend);
+      syncFromState(nextState, { forceReset: true });
+    } catch (err) {
+      if (getGeneration() !== generation) return;
+      pushToast('error', err instanceof ApiError ? err.message : 'Unable to advance question');
+      try {
+        const recovered = await battleApi.getRoom(normalizedCode);
+        syncFromState(recovered, { forceReset: true });
+      } catch {
+        // ignore
+      }
+    } finally {
+      setSubmittingFinal(false);
+    }
+  }, [
+    room,
+    displayedQuestion,
+    submittingFinal,
+    remainingSec,
+    selectedOption,
+    activePool,
+    displayIndex,
+    enqueueStep,
+    normalizedCode,
+    syncFromState,
+    pushToast,
+    getGeneration,
+    awaitQueue,
+  ]);
 
   useQuizHotkeys({
     enabled: Boolean(
       isParticipant &&
         room?.status === 'IN_PROGRESS' &&
         !room.viewerFinished &&
-        room.currentQuestion &&
+        displayedQuestion &&
         remainingSec > 0 &&
-        !submitting
+        !submittingFinal
     ),
-    canNext: Boolean((selectedOption || room?.currentQuestion?.alreadyAnswered) && remainingSec > 0 && !submitting),
+    canNext: Boolean((selectedOption || displayedQuestion?.alreadyAnswered) && remainingSec > 0 && !submittingFinal),
     onSelect: handleOptionSelect,
     onNext: handleNextClick,
   });
@@ -467,9 +593,23 @@ export function BattleRoomPage() {
                 {formatDurationLabel(room.durationSeconds)} battle
               </span>
               {socketEnabled && (
-                <span className={`${ui.badgeBase} ${wsStatus === 'connected' ? ui.badgeSuccess : ui.badgeWarn}`}>
+                <span
+                  className={`${ui.badgeBase} ${
+                    wsStatus === 'connected'
+                      ? ui.badgeSuccess
+                      : wsStatus === 'reconnecting'
+                        ? ui.badgeWarn
+                        : ui.badgeNeutral
+                  }`}
+                >
                   {wsStatus === 'connected' ? <Wifi size={12} /> : <WifiOff size={12} />}
-                  <span>{wsStatus === 'connected' ? 'STOMP Live' : 'Reconnecting (30s grace)'}</span>
+                  <span>
+                    {wsStatus === 'connected'
+                      ? 'STOMP Live'
+                      : wsStatus === 'reconnecting'
+                        ? 'Reconnecting (30s grace)'
+                        : 'Connecting...'}
+                  </span>
                 </span>
               )}
             </div>
@@ -483,17 +623,6 @@ export function BattleRoomPage() {
           {!isParticipant && room.status === 'WAITING' && (
             <button type="button" className={`${ui.btnBase} ${ui.btnPrimary}`} onClick={handleJoin} disabled={busy}>
               Join This Room
-            </button>
-          )}
-          {isParticipant && room.status === 'IN_PROGRESS' && (
-            <button
-              type="button"
-              className={`${ui.btnBase} ${ui.btnSm} ${ui.btnSecondary}`}
-              onClick={simulateDrop}
-              title="Test WebSocket disconnect and 30s grace-period auto-reconnect"
-            >
-              <Zap size={13} />
-              <span>Test Drop & Reconnect</span>
             </button>
           )}
           {isParticipant && isHost && (room.status === 'WAITING' || room.status === 'IN_PROGRESS') && (
@@ -585,8 +714,8 @@ export function BattleRoomPage() {
                 <span className="font-mono text-[12.5px] font-bold text-[#5d5368] dark:text-[#afa4be]">
                   {room.viewerFinished
                     ? `COMPLETED ALL ${room.questionCount} QUESTIONS`
-                    : room.currentQuestion
-                      ? `QUESTION ${room.currentQuestion.questionNumber} / ${room.currentQuestion.totalQuestions} · ${room.currentQuestion.categoryDisplayName} · ${room.currentQuestion.difficulty}`
+                    : displayedQuestion
+                      ? `QUESTION ${displayedQuestion.questionNumber} / ${displayedQuestion.totalQuestions} · ${displayedQuestion.categoryDisplayName} · ${displayedQuestion.difficulty}`
                       : `LOADING QUESTION...`}
                 </span>
                 <span
@@ -621,16 +750,16 @@ export function BattleRoomPage() {
                   </p>
                 </div>
               ) : (
-                room.currentQuestion && (
+                displayedQuestion && (
                   <>
                     <p className="mt-0 mb-4.5 text-[18.5px] leading-[1.45] font-bold tracking-[-0.015em]">
-                      {room.currentQuestion.questionText}
+                      {displayedQuestion.questionText}
                     </p>
 
                     <div className="grid gap-2.5">
                       {OPTIONS.map((opt) => {
-                        const text = room.currentQuestion![`option${opt}` as keyof BattleQuestionView] as string;
-                        const isSelected = (room.currentQuestion!.selectedOption ?? selectedOption) === opt;
+                        const text = displayedQuestion[`option${opt}` as keyof BattleQuestionView] as string;
+                        const isSelected = (displayedQuestion.selectedOption ?? selectedOption) === opt;
 
                         return (
                           <button
@@ -638,8 +767,8 @@ export function BattleRoomPage() {
                             type="button"
                             disabled={
                               !isParticipant ||
-                              Boolean(room.currentQuestion!.alreadyAnswered) ||
-                              submitting ||
+                              Boolean(displayedQuestion.alreadyAnswered) ||
+                              submittingFinal ||
                               remainingSec <= 0
                             }
                             onClick={() => handleOptionSelect(opt)}
@@ -664,8 +793,8 @@ export function BattleRoomPage() {
                       <div className="text-[13px] text-[#5d5368] dark:text-[#afa4be]">
                         {remainingSec <= 0
                           ? 'Battle time expired — finalizing all scores...'
-                          : room.currentQuestion.alreadyAnswered
-                            ? `Choice ${room.currentQuestion.selectedOption} locked in.`
+                          : displayedQuestion.alreadyAnswered
+                            ? `Choice ${displayedQuestion.selectedOption} locked in.`
                             : 'Pick an option (A-D / 1-4) and switch anytime — locked once you press Next (Enter).'}
                       </div>
 
@@ -673,16 +802,16 @@ export function BattleRoomPage() {
                         type="button"
                         className={`${ui.btnBase} ${ui.btnPrimary}`}
                         disabled={
-                          (!selectedOption && !room.currentQuestion.alreadyAnswered) ||
-                          submitting ||
+                          (!selectedOption && !displayedQuestion.alreadyAnswered) ||
+                          submittingFinal ||
                           remainingSec <= 0
                         }
                         onClick={handleNextClick}
                       >
                         <span>
-                          {submitting
-                            ? 'Saving...'
-                            : room.currentQuestion.questionNumber >= room.currentQuestion.totalQuestions
+                          {submittingFinal
+                            ? 'Finishing...'
+                            : displayedQuestion.questionNumber >= displayedQuestion.totalQuestions
                               ? 'Finish Battle'
                               : 'Next Question'}
                         </span>

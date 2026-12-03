@@ -55,7 +55,36 @@ export function useBattleSocket({
     }
 
     setWsStatus('connecting');
+    let isDisposed = false;
     let hadConnectedOnce = false;
+    let reconnectWarnTimer: number | null = null;
+
+    const clearReconnectTimer = () => {
+      if (reconnectWarnTimer !== null) {
+        window.clearTimeout(reconnectWarnTimer);
+        reconnectWarnTimer = null;
+      }
+    };
+
+    const scheduleReconnectBanner = () => {
+      if (isDisposed || !hadConnectedOnce) return;
+      if (!navigator.onLine) {
+        clearReconnectTimer();
+        setWsStatus('reconnecting');
+        return;
+      }
+      if (reconnectWarnTimer === null) {
+        reconnectWarnTimer = window.setTimeout(() => {
+          reconnectWarnTimer = null;
+          if (!isDisposed) {
+            setWsStatus('reconnecting');
+          }
+        }, 1500);
+      }
+    };
+
+    const onOffline = () => scheduleReconnectBanner();
+    window.addEventListener('offline', onOffline);
 
     const client = new Client({
       brokerURL: buildWsUrl(),
@@ -66,18 +95,23 @@ export function useBattleSocket({
       heartbeatIncoming: 10000,
       heartbeatOutgoing: 10000,
       onConnect: () => {
+        if (isDisposed) return;
+        clearReconnectTimer();
         hadConnectedOnce = true;
         setWsStatus('connected');
 
         client.subscribe(`/topic/room/${roomCode}`, (frame: IMessage) => {
+          if (isDisposed) return;
           onEventRef.current(JSON.parse(frame.body) as BattleRoomEvent);
         });
 
         client.subscribe('/user/queue/battle', (frame: IMessage) => {
+          if (isDisposed) return;
           onAckRef.current?.(JSON.parse(frame.body) as BattleSubmissionAck);
         });
 
         client.subscribe('/user/queue/errors', (frame: IMessage) => {
+          if (isDisposed) return;
           try {
             const payload = JSON.parse(frame.body) as { message?: string };
             onWsErrorRef.current(payload.message || 'WebSocket request rejected');
@@ -87,9 +121,15 @@ export function useBattleSocket({
         });
       },
       onWebSocketClose: () => {
-        setWsStatus(hadConnectedOnce ? 'reconnecting' : 'connecting');
+        if (isDisposed) return;
+        if (hadConnectedOnce) {
+          scheduleReconnectBanner();
+        } else {
+          setWsStatus('connecting');
+        }
       },
       onStompError: (frame) => {
+        if (isDisposed) return;
         onWsErrorRef.current(frame.headers['message'] || 'STOMP broker error');
       },
     });
@@ -98,6 +138,9 @@ export function useBattleSocket({
     client.activate();
 
     return () => {
+      isDisposed = true;
+      clearReconnectTimer();
+      window.removeEventListener('offline', onOffline);
       clientRef.current = null;
       client.deactivate();
       setWsStatus('disconnected');
@@ -140,12 +183,5 @@ export function useBattleSocket({
     [roomCode]
   );
 
-  const simulateDrop = useCallback(() => {
-    const client = clientRef.current;
-    if (!client) return;
-    // Triggers underlying socket drop & automatic reconnect within grace period
-    client.forceDisconnect();
-  }, []);
-
-  return { wsStatus, sendReady, sendStart, sendAnswer, simulateDrop };
+  return { wsStatus, sendReady, sendStart, sendAnswer };
 }

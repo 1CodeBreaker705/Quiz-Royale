@@ -68,6 +68,56 @@ class QuestionImportServiceTest {
     }
 
     @Test
+    void importTemplateCsv_importsAll9BackendCategoriesAndCanonicalLabelsCleanly() throws Exception {
+        ClassPathResource templateFile = new ClassPathResource("data/quiz-royale-template.csv");
+
+        CsvImportResponse report;
+        try (InputStream stream = templateFile.getInputStream()) {
+            report = importService.importFromStream(stream);
+        }
+
+        assertThat(report.totalRows()).isEqualTo(9);
+        assertThat(report.importedCount()).isEqualTo(9);
+        assertThat(report.duplicateCount()).isZero();
+        assertThat(report.invalidCount()).isZero();
+        for (Category category : Category.values()) {
+            assertThat(questionRepository.countByCategory(category)).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void importFromStream_acceptsFriendlyAliasesAndRejectsMalformedRows() {
+        String csv = """
+                questionText,optionA,optionB,optionC,optionD,correctOption,explanation,category,difficulty
+                "What does ""ACID"" mean in DBMS?","Atomicity, Consistency, Isolation, Durability","Availability, Cache, Index, Data","All, Columns, In, DB","None",A,"ACID protects transactions.",DB,EASY
+                "What does ""ACID"" mean in DBMS?","A","B","C","D",A,"Duplicate inside same CSV",DBMS,EASY
+                "Bad option row","A","B","C","D",Z,"Invalid option Z",JAVA,MEDIUM
+                "Missing column row","A","B"
+                "Unknown category row","A","B","C","D",B,"Explanation",PHYSICS,EASY
+                "What does nullptr prevent in C++?","Leak","Ambiguous int overload","Stack overflow","Copy",B,"nullptr matches pointers only.",C++,EASY
+                "Which component manages CPU scheduling?","OS kernel","GPU","HTML","DNS",A,"The operating system kernel schedules processes.",OS,EASY
+                "What does Encapsulation bundle together?","Data and methods","Ports and IPs","SQL tables","Threads only",A,"Encapsulation groups fields and methods.",OOP,EASY
+                "Which protocol translates domain names to IP addresses?","DNS","ARP","ICMP","FTP",A,"DNS resolves hostnames.",CN,EASY
+                "Which component distributes traffic evenly across replicas?","Load Balancer","Trie","Mutex","Heap",A,"Load balancers balance client load.",SYS_DESIGN,HARD
+                """;
+
+        CsvImportResponse report = importService.importFromStream(
+                new ByteArrayInputStream(csv.getBytes(StandardCharsets.UTF_8))
+        );
+
+        assertThat(report.totalRows()).isEqualTo(10);
+        assertThat(report.importedCount()).isEqualTo(6);
+        assertThat(report.duplicateCount()).isEqualTo(1);
+        assertThat(report.invalidCount()).isEqualTo(3);
+        assertThat(questionRepository.countByCategory(Category.DBMS)).isEqualTo(1);
+        assertThat(questionRepository.countByCategory(Category.CPP)).isEqualTo(1);
+        assertThat(questionRepository.countByCategory(Category.OPERATING_SYSTEMS)).isEqualTo(1);
+        assertThat(questionRepository.countByCategory(Category.OOPS)).isEqualTo(1);
+        assertThat(questionRepository.countByCategory(Category.COMPUTER_NETWORKS)).isEqualTo(1);
+        assertThat(questionRepository.countByCategory(Category.SYSTEM_DESIGN)).isEqualTo(1);
+    }
+
+    @Test
     void importFromStream_detectsQuotedFieldsDuplicatesAndInvalidRows() {
         String csv = """
                 questionText,optionA,optionB,optionC,optionD,correctOption,explanation,category,difficulty

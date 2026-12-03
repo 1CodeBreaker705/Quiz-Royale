@@ -47,7 +47,7 @@ Java uses **Gradle** in the exact same way JavaScript projects use **npm**:
 | `"name"` in `package.json` | [settings.gradle](../backend/settings.gradle) | Sets the project name: `rootProject.name = 'quiz-royale'` |
 | `npm run dev` | `.\gradlew.bat bootRun` | Starts your local server (React on `5173` vs Java on `8080`) |
 | `npm run build` (`tsc -b && vite build`) | `./gradlew bootJar -x test` | Packs code for production (`dist/` folder vs a single runnable `*-SNAPSHOT.jar` file) |
-| `npm test` | `.\gradlew.bat clean test` | Runs all `82` automated backend tests across `16` test files |
+| `npm test` | `.\gradlew.bat clean test` | Runs all `87` automated backend tests across `16` test files |
 
 ### What Every Line in [backend/build.gradle](../backend/build.gradle) (`Lines 1–45`) Installs
 - **Lines `1–5` (`plugins`):** Adds Spring Boot commands (`bootRun`, `bootJar`) and automatically keeps library versions matching so packages don't conflict.
@@ -560,11 +560,11 @@ sequenceDiagram
 
     Host->>API: STOMP SEND /app/room/K7M2P9/start
     Note over API: synchronized(lockFor("K7M2P9")) + TransactionTemplate:<br/>snapshot BattleQuestion rows & set IN_PROGRESS + matchDeadline -> scheduleMatchTimeout
-    API-->>Host: /topic/room/K7M2P9 MATCH_STARTED -> Host calls joinRoom (loads Q1)
-    API-->>Guest: /topic/room/K7M2P9 MATCH_STARTED -> Guest calls joinRoom (loads Q1)
+    API-->>Host: /topic/room/K7M2P9 MATCH_STARTED -> Host calls joinRoom (loads spoiler-free questions[])
+    API-->>Guest: /topic/room/K7M2P9 MATCH_STARTED -> Guest calls joinRoom (loads spoiler-free questions[])
 
     Note over Host: Host toggles options A-D freely locally (0ms, zero auto-lock!)
-    Host->>API: POST /api/battle/rooms/K7M2P9/next {"selectedOption":"B"} (1-click lock Q1 & receive Q2!)
+    Host->>API: POST /api/battle/rooms/K7M2P9/next {"selectedOption":"B"} (Background queue locks Q1 while UI jumps to Q2 at 0ms!)
     API-->>Guest: /topic/room/K7M2P9 PROGRESS_UPDATED (Host answered 1/2, live scores masked as 0)
 
     Guest->>API: POST /api/battle/rooms/K7M2P9/next {"selectedOption":"A"} (Self-paced: each player advances on Next!)
@@ -588,5 +588,5 @@ sequenceDiagram
 | **[02-DATABASE-ERD.md](02-DATABASE-ERD.md)** | Visual 9-table ERD, Snapshot Pattern, all 9 JPA entities, all 8 repositories, SQL execution traces |
 | **[03-API-AND-WEBSOCKET-REFERENCE.md](03-API-AND-WEBSOCKET-REFERENCE.md)** | All 8 controllers, real JSON payloads, all 26 DTO records, Battle State Machine, all 7 service files (`6` `@Service` beans + `PasswordPolicy`) |
 | **[04-FRONTEND-AND-REALTIME-GUIDE.md](04-FRONTEND-AND-REALTIME-GUIDE.md)** | TypeScript from zero, React startup, Tailwind v4 dark/light theme, `AuthContext`, `api.ts`, `useBattleSocket.ts`, `useQuizControls.ts`, all 6 pages |
-| **[05-DEPLOYMENT-GUIDE.md](05-DEPLOYMENT-GUIDE.md)** | Local setup, `backend/Dockerfile`, `.dockerignore`, `.env.example`, all 16 test suites (`82` tests), Vercel + Render/Railway + Neon hosting, troubleshooting |
+| **[05-DEPLOYMENT-GUIDE.md](05-DEPLOYMENT-GUIDE.md)** | Local setup, `backend/Dockerfile`, `.dockerignore`, `.env.example`, all 16 test suites (`87` tests), Vercel + Render/Railway + Neon hosting, troubleshooting |
 | **[06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md](06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md)** | Step-by-step Practice & Battle WebSocket deep dive, per-room locks, timers, 2-player & 4-player live examples |

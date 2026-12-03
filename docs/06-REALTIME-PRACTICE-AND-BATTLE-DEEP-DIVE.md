@@ -18,7 +18,7 @@ This guide walks through **how both quiz modes update in real time** from button
 | **Browser clock UI** | Runs every `250ms` measuring `new Date(sessionDeadline).getTime() - Date.now()` (`mm:ss`) | Same `250ms` deadline check against `room.matchDeadline` (`mm:ss`) inside `BattleRoomPage` |
 | **Simultaneous clicks** | Only 1 user owns the session, so normal `@Transactional` keeps it safe | `LOCK_STRIPES = 256` per-room locks (`synchronized (lock)`) commit SQL via `TransactionTemplate` first, then send STOMP messages outside the lock |
 | **Points** | `+1` per right answer (`0` on wrong or unanswered), hidden until `COMPLETED` | Flat `+100` per right answer (`0` on wrong/unanswered), masked as `0` until `MATCH_COMPLETED`; ties break on `totalResponseTimeMs ASC` then `joinedAt ASC` |
-| **Keeping answers secret** | `PracticeQuestionView` hides `correctOption`, `explanation`, `correct`, and `score` until `COMPLETED` | `BattleQuestionView` omits `correctOption` & `explanation`; acks/leaderboard hide right/wrong & scores live, unlocking `review[]` only when `COMPLETED` |
+| **Keeping answers secret** | `PracticeQuestionView` hides `correctOption`, `explanation`, `correct`, and `score` until `COMPLETED` (even inside `questions[]`) | `BattleQuestionView` omits `correctOption` & `explanation` (even inside `questions[]`); acks/leaderboard hide right/wrong & scores live, unlocking `review[]` only when `COMPLETED` |
 
 ---
 
@@ -30,11 +30,11 @@ In solo practice, nobody else is waiting on your screen — only you need to see
 
 ### Backend Rules ([PracticeService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java))
 
-1. **Starting (`startSession`, `Lines 44–90`):**
-   - Loads matching questions by subject/difficulty, shuffles them randomly (`Collections.shuffle`), and takes `questionCount` (`3`–`50`).
+1. **Starting (`startSession`, `Lines 43–95`):**
+   - Loads matching questions by subject/difficulty, prioritizes unseen questions first (`findSeenQuestionTimestampsByUserId` + `selectQuestionsPrioritizingUnseen`), and takes `questionCount` (`3`–`50`).
    - Copies them into `practice_questions` snapshot rows so admin edits or deletes later never break active sessions.
    - In `TIMED` mode, uses `durationSeconds` (`30s`, `1m`, `3m`, `5m`, `10m`, `30m`; default `180s` = `3` minutes) and saves one continuous `sessionDeadline = Instant.now().plusSeconds(durationSeconds)`. In `UNTIMED` mode, `sessionDeadline` stays `null`.
-   - Sends back `PracticeSessionResponse` with `score = 0`, `review = []`, `correctOption = null`, and `explanation = null`.
+   - Sends back `PracticeSessionResponse` with `score = 0`, `review = []`, `correctOption = null`, `explanation = null`, and spoiler-free `questions[]`.
 
 2. **1-Click Submitting & Advancing (`nextQuestion`, `Lines 146–183`):**
    - Verifies you own the session (`403` if another user tries opening it).
@@ -49,16 +49,16 @@ In solo practice, nobody else is waiting on your screen — only you need to see
 
 ### Frontend Countdown, 1-Click Next & Recovery ([PracticePage.tsx](../frontend/src/pages/PracticePage.tsx))
 
-1. **Continuous `250ms` `mm:ss` countdown (`Lines 113–138`):**
+1. **Continuous `250ms` `mm:ss` countdown (`Lines 135–162`):**
    ```ts
    const diffMs = new Date(session.sessionDeadline!).getTime() - Date.now();
    const nextSec = Math.max(0, Math.ceil(diffMs / 1000));
    ```
-   Measuring against real clock time (`Date.now()`) every `250ms` ensures switching tabs never throws off the remaining time. When `diffMs <= 0`, `PracticePage` waits `350ms` and automatically calls `practiceApi.getSession(session.sessionId)` to display the finalized review even if you stayed stuck on Question 1!
+   Measuring against real clock time (`Date.now()`) every `250ms` ensures switching tabs never throws off the remaining time. When `diffMs <= 0`, `PracticePage` awaits any pending background save (`awaitQueue()`), waits `350ms`, and automatically calls `practiceApi.getSession(session.sessionId)` to display the finalized review even if you stayed stuck on Question 1!
 2. **During an Active Question ([PracticePage.tsx](../frontend/src/pages/PracticePage.tsx) + [useQuizControls.ts](../frontend/src/services/useQuizControls.ts)):**
    - Clicking `A/B/C/D` (or pressing `A–D` / `1–4` keys via `useQuizHotkeys`) highlights your choice purely locally (`0ms`, zero network wait) — you can toggle options freely without auto-locking or spoilers.
-   - Clicking **`Next Question`** (or pressing `Enter`) sends `POST /api/practice/{id}/next` (`{ selectedOption }`), locks your pick on the server so you cannot go back, and loads the next `currentQuestion` (or unlocks final scores + explanations on **`Finish & View Review`**).
-3. **Refreshing the browser mid-quiz (`loadSession`, `Lines 85–100`):**
+   - Clicking **`Next Question`** (or pressing `Enter`) switches immediately (`0ms`) to the next prompt in `session.questions[]` while `useSerializedStepQueue` records & locks `{ selectedOption }` sequentially in the background (`POST /api/practice/{id}/next`), so you cannot go back. On the last question (**`Finish & View Review`**), UI awaits queued saves before unlocking final scores + explanations.
+3. **Refreshing the browser mid-quiz (`loadSession`, `Lines 105–119`):**
    - Hitting F5 on `/practice/42` calls `GET /api/practice/42`, reloading your active `currentQuestion` AND server `sessionDeadline` (or opening `COMPLETED` review directly if time ran out while away!).
 
 ### Worked Timed Practice Example (1 Player: `alice`)
@@ -110,21 +110,24 @@ Browsers cannot easily add HTTP `Authorization` headers on standard `new WebSock
    - On `CONNECT`: checks `"Bearer "`, validates JWT via `jwtService.extractUsernameIfValid(token)`, loads `User` from SQL, builds `UsernamePasswordAuthenticationToken(user, null, [ROLE_...])`, and saves `accessor.setUser(authToken)`. Because our `User` implements Java's standard `Principal` interface, `Principal.getName()` inside `@MessageMapping` gives the verified player's username!
    - On `SEND` or `SUBSCRIBE`: blocks right away with `"Unauthenticated STOMP session"` if `accessor.getUser() == null`.
 
-### How `useBattleSocket.ts` Connects & Auto-Recovers ([services/useBattleSocket.ts](../frontend/src/services/useBattleSocket.ts#L33-L151))
+### How `useBattleSocket.ts` Connects & Auto-Recovers ([services/useBattleSocket.ts](../frontend/src/services/useBattleSocket.ts#L33-L187))
 
 1. Chooses WebSocket URL via `buildWsUrl()`: `VITE_WS_URL` -> `VITE_API_BASE_URL` converted to `wss://`/`ws://` -> current page origin + `/ws`.
 2. Enables automatic reconnect (`reconnectDelay: 2500` ms) and `10000ms` heartbeats (small automatic keep-alive ping signals sent every `10s` both ways so routers, Wi-Fi gateways, and cloud proxies don't cut off idle lobby/match sockets, and silent disconnects start the `30s` grace timer promptly).
 3. Stores `onEvent`, `onAck`, and `onWsError` inside React `useRef` boxes (`Lines 44–49`) so UI re-renders never tear down the active TCP WebSocket connection.
-4. Subscribes to all three topics/queues inside `onConnect` (`Lines 72–87`).
-5. **Important reconnect catch-up ([BattleRoomPage.tsx#L270-L274](../frontend/src/pages/BattleRoomPage.tsx#L270-L274)):**
+4. Subscribes to all three topics/queues inside `onConnect` (`Lines 100–125`) and uses an `isDisposed` cleanup guard + `1500ms` reconnect warning timer (or immediate `navigator.onLine === false` / `'offline'` event) so normal connection setup, match-end teardown, or brief blips never show false disconnect warnings.
+5. **Important reconnect catch-up ([BattleRoomPage.tsx#L320-L327](../frontend/src/pages/BattleRoomPage.tsx#L320-L327)):**
    ```ts
    useEffect(() => {
      if (wsStatus === 'connected' && isParticipant) {
-       battleApi.joinRoom(normalizedCode).then(syncFromState).catch(() => {});
+       awaitQueue()
+         .then(() => battleApi.joinRoom(normalizedCode))
+         .then((s) => syncFromState(s))
+         .catch(() => {});
      }
-   }, [wsStatus, isParticipant, normalizedCode, syncFromState]);
+   }, [wsStatus, isParticipant, normalizedCode, awaitQueue, syncFromState]);
    ```
-   Every time the socket reaches `'connected'` (including on `MATCH_STARTED` refresh or right after a dropped Wi-Fi auto-reconnect), `BattleRoomPage` calls `POST /api/battle/rooms/{code}/join` over REST to fetch the server's up-to-date room state (`matchDeadline`, your own `currentQuestion`, your locked `selectedOption`, `viewerFinished`, or final `review[]`). That guarantees every player sees their exact question immediately!
+   Every time the socket reaches `'connected'` (including on `MATCH_STARTED` refresh or right after a dropped Wi-Fi auto-reconnect), `BattleRoomPage` awaits any pending local answer save and calls `POST /api/battle/rooms/{code}/join` over REST to fetch the server's up-to-date room state (`matchDeadline`, your own `currentQuestion`, spoiler-free `questions[]`, your locked `selectedOption`, `viewerFinished`, or final `review[]`). That guarantees every player sees their exact question immediately!
 
 ---
 
@@ -214,7 +217,7 @@ Every STOMP `/app/room/{code}/answer` frame passes through these ordered checks 
 
 ### 9. Broadcast Isolation (`buildStateResponse`, `SubmissionOutcome` & Frontend State Merging)
 - **Why room broadcasts pass `viewerUserId = null` (`BattleService` `Lines 1040–1114`):** Because players move through questions independently via `Next`, Alice could be reading Question #3 while Bob is on Question #1. Shared broadcasts sent to `/topic/room/{code}` pass `viewerUserId = null` so `currentQuestion` stays `null` and `review` stays `[]`. Each player's private question and post-match `review[]` come strictly from direct REST responses (`getRoom`, `joinRoom`, `advanceQuestion`) where `viewerUserId = currentUser.getId()`.
-- **How `BattleRoomPage` protects local question state (`Lines 215–254`):** When a broadcast `BattleRoomEvent` arrives updating `leaderboard`, React merges `ev.room` into local state while preserving your active `currentQuestion`, `viewerFinished`, and `review` so rival progress ticks never overwrite your screen (and `syncFromState` at `Lines 173–192` keeps any toggled local `selectedOption` when reconnecting onto the same unanswered question).
+- **How `BattleRoomPage` protects local question state (`Lines 261–303`):** When a broadcast `BattleRoomEvent` arrives updating `leaderboard`, React merges `ev.room` into local state while preserving `questions[]`, your active `currentQuestion`, `viewerFinished`, and `review` so rival progress ticks never overwrite your screen (and `syncFromState` at `Lines 191–235` skips overwriting active picks while `hasPending()`).
 - **Returning timer actions safely (`SubmissionOutcome` & `AdvanceOutcome`, `Lines 1236–1252`):** Tiny private Java `record` containers let `TransactionTemplate` return whether a timer expired or should be cancelled so `BattleService` schedules/cancels background tasks *after* leaving `synchronized (lock)`.
 
 ---
@@ -257,11 +260,11 @@ Setup: **Host `alice`** creates room **`A4B7C2`** (`CPP`, `2 questions`, **`30s`
    ```
 7. **`t = 2.0s` — `alice` toggles options freely, then clicks `Next` with `C` (Right):**
    - Option toggling stays purely local in `BattleRoomPage` (`0ms`, zero WebSocket emit, zero auto-lock).
-   - **`t = 2.5s`:** `alice` clicks **`Next Question`** (or presses `Enter`) -> `BattleRoomPage` sends `POST /api/battle/rooms/A4B7C2/next` `{ "selectedOption": "C" }` once to lock Q1 and display Q2!
+   - **`t = 2.5s`:** `alice` clicks **`Next Question`** (or presses `Enter`) -> `BattleRoomPage` jumps immediately (`0ms`) to Q2 while `useSerializedStepQueue` calls `POST /api/battle/rooms/A4B7C2/next` `{ "selectedOption": "C" }` sequentially in the background!
    - Server records `+100` internal pts (`elapsedMs = 2500`), advances **ONLY `alice`** to Q2 (`bob` stays untouched on Q1), and broadcasts `PROGRESS_UPDATED` (`alice: 1/2 answered`, `score: 0` masked!). *(Legacy STOMP `/app/room/{code}/answer` also stays supported for backwards API compatibility.)*
 
 #### 3. Mid-Round Network Drop & Grace Recovery (`t = 2.5s -> 5.0s`)
-8. **`t = 2.5s` — `bob` clicks `Test Drop & Reconnect` (or loses Wi-Fi):**
+8. **`t = 2.5s` — `bob` loses Wi-Fi:**
    - `SessionDisconnectEvent` sets `bob.connected = false`, starts 30s grace timer `disconnectTimers["A4B7C2:bob"]`, and broadcasts `PLAYER_DISCONNECTED` (`"bob disconnected (grace period: 30s)"`).
 9. **`t = 5.0s` — `bob`'s socket auto-reconnects (`reconnectDelay: 2500` ms):**
    - `SessionConnectedEvent` cancels `disconnectTimers["A4B7C2:bob"]`, broadcasts `PLAYER_RECONNECTED`.

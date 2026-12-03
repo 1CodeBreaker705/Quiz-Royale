@@ -26,7 +26,7 @@ Quiz Royale/
 │   ├── src/main/resources/
 │   │   ├── application.properties       # Local H2 dev configuration (auto-seeds 200 test questions)
 │   │   ├── application-prod.properties  # PostgreSQL production configuration (SEED_QUESTIONS=false by default)
-│   │   └── data/questions-seed.csv      # 200 starter test questions (local dev seed)
+│   │   └── data/                        # questions-seed.csv (200 starter questions) & quiz-royale-template.csv (9-subject template)
 │   ├── src/test/java/...        # 16 unit, repository & full integration suites
 │   └── Dockerfile               # Multi-stage Java 25 build
 ├── frontend/                    # React 19 + TypeScript + Vite SPA
@@ -34,7 +34,7 @@ Quiz Royale/
 │   │   ├── components/          # Navbar, ToastBanner
 │   │   ├── context/             # AuthContext, ThemeContext (Light & Dark)
 │   │   ├── pages/               # AuthPage, DashboardPage, PracticePage, BattleRoomPage, AdminPage, SocketTestPage
-│   │   ├── services/            # REST client, STOMP WebSocket hook & shared quiz hotkey hook
+│   │   ├── services/            # REST client, STOMP WebSocket hook & quiz control/queue hooks
 │   │   ├── styles/              # Tailwind CSS v4 entry & base theme variant
 │   │   └── types/               # TypeScript DTO interfaces
 │   ├── vercel.json              # Vercel SPA route fallback (production frontend hosting)
@@ -71,7 +71,7 @@ Quiz Royale/
    ```
    Open [http://localhost:5173](http://localhost:5173).
 
-3. **Run Backend Tests** (`82` tests across `16` suites):
+3. **Run Backend Tests** (`87` tests across `16` suites):
    ```powershell
    cd "E:\Quiz Royale\backend"
    .\gradlew.bat clean test

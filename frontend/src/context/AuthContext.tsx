@@ -13,15 +13,39 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function isTokenExpired(token: string): boolean {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return true;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+    const payload = JSON.parse(atob(padded)) as { exp?: number };
+    return typeof payload.exp === 'number' && payload.exp * 1000 <= Date.now();
+  } catch {
+    return true;
+  }
+}
+
+function readValidStoredToken(): string | null {
+  const saved = getStoredToken();
+  if (!saved) return null;
+  if (isTokenExpired(saved)) {
+    setStoredToken(null);
+    return null;
+  }
+  return saved;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserResponse | null>(null);
-  const [token, setToken] = useState<string | null>(() => getStoredToken());
-  const [loading, setLoading] = useState<boolean>(() => Boolean(getStoredToken()));
+  const [token, setToken] = useState<string | null>(() => readValidStoredToken());
+  const [loading, setLoading] = useState<boolean>(() => Boolean(readValidStoredToken()));
 
   const logout = useCallback(() => {
     setStoredToken(null);
     setToken(null);
     setUser(null);
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -30,8 +54,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    const saved = getStoredToken();
+    const saved = readValidStoredToken();
     if (!saved) {
+      setToken(null);
       setLoading(false);
       return;
     }

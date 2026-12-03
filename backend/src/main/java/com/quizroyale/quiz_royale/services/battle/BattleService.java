@@ -416,9 +416,17 @@ public class BattleService {
                     );
                 }
 
-                List<Question> shuffled = new ArrayList<>(pool);
-                Collections.shuffle(shuffled);
-                List<Question> selected = shuffled.subList(0, room.getQuestionCount());
+                Set<Long> participantIds = room.getParticipants().stream()
+                        .map(p -> p.getUser().getId())
+                        .collect(Collectors.toSet());
+                Map<Long, Instant> lastSeen = participantIds.isEmpty()
+                        ? Map.of()
+                        : QuestionService.toLastSeenMap(battleQuestionRepository.findSeenQuestionTimestampsByParticipantIds(participantIds));
+                List<Question> selected = QuestionService.selectQuestionsPrioritizingUnseen(
+                        pool,
+                        room.getQuestionCount(),
+                        lastSeen
+                );
 
                 Instant now = Instant.now();
                 Instant deadline = now.plusSeconds(room.getDurationSeconds());
@@ -1069,6 +1077,7 @@ public class BattleService {
         List<BattleLeaderboardEntry> leaderboard = buildLeaderboardFromSorted(sorted, room.getQuestionCount(), !inProgress);
 
         BattleQuestionView currentQuestionView = null;
+        List<BattleQuestionView> questions = List.of();
         boolean viewerFinished = false;
         List<BattleQuestionReviewView> review = List.of();
 
@@ -1081,17 +1090,24 @@ public class BattleService {
             if (viewer != null) {
                 viewerFinished = viewer.isFinished();
                 if (!viewerFinished && viewer.getCurrentQuestionIndex() < room.getQuestions().size()) {
-                    BattleQuestion activeQuestion = room.getQuestions().get(viewer.getCurrentQuestionIndex());
-                    BattleAnswer existing = answerRepository
-                            .findByBattleQuestionIdAndUserId(activeQuestion.getId(), viewerUserId)
-                            .orElse(null);
+                    Map<Long, BattleAnswer> answersByQuestionId = answerRepository
+                            .findByBattleQuestionRoomIdAndUserId(room.getId(), viewerUserId)
+                            .stream()
+                            .collect(Collectors.toMap(a -> a.getBattleQuestion().getId(), Function.identity()));
 
-                    currentQuestionView = BattleQuestionView.from(
-                            activeQuestion,
-                            room.getQuestionCount(),
-                            existing != null,
-                            existing != null ? existing.getSelectedOption().name() : null
-                    );
+                    questions = room.getQuestions().stream()
+                            .map(q -> {
+                                BattleAnswer ans = answersByQuestionId.get(q.getId());
+                                return BattleQuestionView.from(
+                                        q,
+                                        room.getQuestionCount(),
+                                        ans != null,
+                                        ans != null ? ans.getSelectedOption().name() : null
+                                );
+                            })
+                            .toList();
+
+                    currentQuestionView = questions.get(viewer.getCurrentQuestionIndex());
                 }
             }
         } else if (completed && !room.getQuestions().isEmpty() && viewerUserId != null) {
@@ -1128,6 +1144,7 @@ public class BattleService {
                 remainingSeconds,
                 leaderboard,
                 currentQuestionView,
+                questions,
                 viewerFinished,
                 review,
                 winnerUsername,
