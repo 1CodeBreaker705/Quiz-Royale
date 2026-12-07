@@ -1,324 +1,261 @@
-# 06 — Real-Time Practice & Multiplayer Battle Deep Dive
+# Real-Time Practice & Multiplayer Battle Deep Dive
 
-This guide walks through **how both quiz modes update in real time** from button click to database commit and back:
-
-1. **Solo Practice Mode** — why it does NOT need a WebSocket, how its continuous whole-session timer (`sessionDeadline`, `30s–30m`) works, how 1-click `Next` submits answers without mid-quiz spoilers, what happens when time runs out, and what happens if you hit F5 refresh mid-quiz.
-2. **Live Multiplayer Battle Mode** — how REST APIs + WebSockets/STOMP (`/ws`) work together, how STOMP checks your login token, why `256` per-room locks + `TransactionTemplate` protect simultaneous clicks, how self-paced **`Next`** (`POST /next`) + continuous whole-battle timing (`30s–30m`) + flat `+100` scoring + hidden-until-end answers work, how tab disconnects survive a `30s` window, and **full step-by-step 2-player and 4-player worked matches**.
-
----
-
-## Practice vs. Battle at a Glance
-
-| Feature | Solo Practice Mode | Multiplayer Battle Mode |
-|---|---|---|
-| **Connection Used** | Normal HTTP requests (`/api/practice/**`) | HTTP REST for lobby setup & `Next` (`POST /next`) + Live STOMP WebSocket (`/ws`) during gameplay |
-| **Why this setup** | Only 1 user is playing; React already tracks `sessionDeadline` | Multiple players (2–8) all need instant updates (`MATCH_STARTED`, `PROGRESS_UPDATED`, `PLAYER_DISCONNECTED`, `MATCH_COMPLETED`) pushed at the same time |
-| **Who controls the clock** | Server saves ONE whole-session `sessionDeadline` (`30s–30m` for `TIMED`); `PracticeService` checks `now.isAfter(deadline)` | Server saves ONE whole-battle `matchDeadline` (`30s` up to `30m`, never pauses) AND runs a background timer (`ScheduledExecutorService`) that locks all players' scores when time hits `0` |
-| **Question advancement** | Instant option toggling (`0ms`) + `Next` (`POST /api/practice/{id}/next` locks choice & advances), up to `50` questions | Instant option toggling (`0ms`, zero auto-lock) + `Next` (`POST /api/battle/rooms/{code}/next` `{ selectedOption }` locks choice & advances), up to `50` questions |
-| **Browser clock UI** | Runs every `250ms` measuring `new Date(sessionDeadline).getTime() - Date.now()` (`mm:ss`) | Same `250ms` deadline check against `room.matchDeadline` (`mm:ss`) inside `BattleRoomPage` |
-| **Simultaneous clicks** | Only 1 user owns the session, so normal `@Transactional` keeps it safe | `LOCK_STRIPES = 256` per-room locks (`synchronized (lock)`) commit SQL via `TransactionTemplate` first, then send STOMP messages outside the lock |
-| **Points** | `+1` per right answer (`0` on wrong or unanswered), hidden until `COMPLETED` | Flat `+100` per right answer (`0` on wrong/unanswered), masked as `0` until `MATCH_COMPLETED`; ties break on `totalResponseTimeMs ASC` then `joinedAt ASC` |
-| **Keeping answers secret** | `PracticeQuestionView` hides `correctOption`, `explanation`, `correct`, and `score` until `COMPLETED` (even inside `questions[]`) | `BattleQuestionView` omits `correctOption` & `explanation` (even inside `questions[]`); acks/leaderboard hide right/wrong & scores live, unlocking `review[]` only when `COMPLETED` |
+> **Who this guide is for:** Engineers studying the exact runtime mechanics of **Quiz Royale**'s two game modes — timed solo **Practice** (`PracticeService` + `PracticePage`) and synchronized multiplayer **Battle** (`BattleService` + STOMP + `BattleRoomPage`). Every concurrency lock, transaction boundary, WebSocket frame, timer, cleanup sweep, and edge case is documented line by line with worked traces.
+>
+> **Previous:** [Testing, Docker & Deployment Guide](./05-DEPLOYMENT-GUIDE.md) · **Start Over:** [Beginner Spring Boot & WebSockets Guide](./00-BEGINNER-SPRINGBOOT-AND-WEBSOCKETS.md)
 
 ---
 
-## Part 1 — How Solo Practice Works in Real Time
+## Table of Contents
 
-### Why Solo Practice Doesn't Need a WebSocket
-
-In solo practice, nobody else is waiting on your screen — only you need to see the continuous session countdown and your next question. So instead of keeping an open WebSocket, the server creates one continuous end timestamp (`sessionDeadline`) and checks it whenever you open or click Next!
-
-### Backend Rules ([PracticeService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java))
-
-1. **Starting (`startSession`, `Lines 48–103`):**
-   - Deletes any previously `COMPLETED` Practice sessions owned by `currentUser` (`Lines 62–67`) so at most 1 active/review session stays in SQL.
-   - Loads matching questions by subject/difficulty, runs `QuestionService.selectQuestionsWithExclusions` (`Lines 69–73`) using client `excludeQuestionIds` so unseen questions appear first before wrapping randomly once exhausted, and takes `questionCount` (`1`–`50`).
-   - Copies them into `practice_questions` snapshot rows so admin edits or deletes later never break active sessions.
-   - In `TIMED` mode, uses `durationSeconds` (`30s`, `1m`, `3m`, `5m`, `10m`, `30m`; default `180s` = `3` minutes) and saves one continuous `sessionDeadline = Instant.now().plusSeconds(durationSeconds)`. In `UNTIMED` mode, `sessionDeadline` stays `null`.
-   - Sends back `PracticeSessionResponse` with `score = 0`, `review = []`, `correctOption = null`, `explanation = null`, and spoiler-free `questions[]` (`questionId` included for `seenQuestions.ts`).
-
-2. **1-Click Submitting & Advancing (`nextQuestion`, `Lines 153–196`):**
-   - Verifies you own the session (`403` if another user tries opening it).
-   - Calls `finalizeExpiredSessionIfNeeded(session, now)` (`Lines 244–256`):
-     - Checks `mode == TIMED && sessionDeadline != null && now.isAfter(sessionDeadline)`.
-     - **If the whole-session timer already ran out:** marks all remaining unanswered questions `timedOut = true, correct = false`, closes the session (`COMPLETED`), and returns the full unlocked `review[]` immediately without scoring late clicks!
-   - **If time is still left (or `UNTIMED`):** Records `selectedOption`, updates `UserCategoryStats`, increments `session.score` silently in SQL (still masked as `0` in `IN_PROGRESS` JSON!), and moves straight to `currentQuestionIndex + 1` while `sessionDeadline` keeps ticking continuously! On the last question, closes as `COMPLETED` and unlocks scores + full explanations.
-   - *(Direct `POST /api/practice/{id}/answer` at `Lines 106–151` also records a pick silently with duplicate `409` protection without spoiling right/wrong or explanations.)*
-
-3. **Auto-Finalizing Fetches & Cleanup (`getSession`, `Lines 199–205`; `Lines 284–318`):**
-   - `getSession` is marked `@Transactional` so calling `GET /api/practice/{id}` after `sessionDeadline` expired saves `status = COMPLETED` to SQL and immediately unlocks scores & `review[]`.
-   - Signing out (`POST /api/auth/logout` -> `cleanupSessionsOnLogout`) or leaving stale sessions behind triggers background `@Scheduled cleanupStalePracticeSessions` (`60m` completed / `120m` abandoned TTL) while preserving cumulative stats in `user_category_stats`.
-
-### Frontend `3 -> 2 -> 1` Launch, `250ms` Timer & 1-Click Next ([PracticePage.tsx](../frontend/src/pages/PracticePage.tsx) + [MatchCountdownOverlay.tsx](../frontend/src/components/MatchCountdownOverlay.tsx))
-
-1. **Concurrent `3 -> 2 -> 1` Launch Screen (`Lines 74, 274–313`):**
-   Clicking Begin or Quick Drill starts `useLaunchCountdown()` (`550ms` per step) in `Promise.all([practiceApi.start(...), startCountdown()])`. Showing `<MatchCountdownOverlay />` lets backend unseen-first selection complete smoothly behind `3 -> 2 -> 1` (and errors cancel the countdown immediately).
-2. **Continuous `250ms` `mm:ss` countdown (`Lines 150–177`):**
-   ```ts
-   const diffMs = deadlineMs - Date.now();
-   const nextSec = Math.max(0, Math.ceil(diffMs / 1000));
-   ```
-   Measuring against real clock time (`Date.now()`) every `250ms` ensures switching tabs never throws off the remaining time. When `diffMs <= 0`, `PracticePage` awaits any pending background save (`awaitQueue()`), waits `350ms`, and automatically calls `practiceApi.getSession(session.sessionId)` to display the finalized review even if you stayed stuck on Question 1!
-3. **During an Active Question ([PracticePage.tsx](../frontend/src/pages/PracticePage.tsx) + [useQuizControls.ts](../frontend/src/services/useQuizControls.ts) + [seenQuestions.ts](../frontend/src/services/seenQuestions.ts)):**
-   - Loading an active session idempotently records its `questionId`s into `seenQuestions.ts` (`Lines 108–116`) per `(category, difficulty)` bucket inside `sessionStorage` so repeated draws skip seen questions until exhausted — and closing the tab frees stored IDs automatically.
-   - Clicking `A/B/C/D` (or pressing `A–D` / `1–4` keys via `useQuizHotkeys`) highlights your choice purely locally (`0ms`, zero network wait) — you can toggle options freely without auto-locking or spoilers.
-   - Clicking **`Next Question`** (or pressing `Enter`) switches immediately (`0ms`) to the next prompt in `session.questions[]` while `useSerializedStepQueue` records & locks `{ selectedOption }` sequentially in the background (`POST /api/practice/{id}/next`), so you cannot go back. On the last question (**`Finish & View Review`**), UI awaits queued saves before unlocking final scores + explanations.
-4. **Refreshing the browser mid-quiz (`loadSession`, `Lines 121–135`):**
-   - Hitting F5 on `/practice/42` calls `GET /api/practice/42`, reloading your active `currentQuestion` AND server `sessionDeadline` (or opening `COMPLETED` review directly if time ran out while away!).
-
-### Worked Timed Practice Example (1 Player: `alice`)
-
-| World Clock | What `alice` Does | Request & Reply Highlights | Screen State After |
-|---|---|---|---|
-| `10:00:00Z` | Clicks **Begin Practice Session** (`OOPS`, `TIMED`, `2Q`, `3m`) | `POST /api/practice/start` -> `201`: `{ sessionId: 42, currentQuestionIndex: 0, sessionDeadline: "10:03:00Z", score: 0, review: [], currentQuestion: { questionNumber: 1, correctOption: null } }` | Starts `250ms` clock showing `03:00`; score & explanations hidden |
-| `10:00:08Z` | Presses `B` then `Enter` (**Next Question**) | `POST /api/practice/42/next` `{ selectedOption: "B" }` -> `200`: `{ status: "IN_PROGRESS", currentQuestionIndex: 1, answeredCount: 1, score: 0, sessionDeadline: "10:03:00Z", review: [], currentQuestion: { questionNumber: 2, correctOption: null } }` | Saves Q1 right pick silently; moves cleanly to Q2 on same `02:52` clock |
-| `10:03:01Z` | Clock hits `00:00` while reading Q2! | Auto-fetch `GET /api/practice/42` -> `200`: `isSessionExpired` = `true`; Q2 stays `answered: false, timedOut: true`; `{ status: "COMPLETED", score: 1, accuracyPercentage: 50, review: [...] }` | Practice Complete review unlocks Score `1/2` (`50%`), Q1 `Correct (+1)`, Q2 `Unanswered (Time Expired)`, plus options & explanations for both! |
+1. [Architecture Comparison: Practice (Solo REST) vs Battle (Hybrid REST + STOMP)](#1-architecture-comparison-practice-solo-rest-vs-battle-hybrid-rest--stomp)
+2. [Seen-Question Exclusion & Parallel `3 -> 2 -> 1` Launch Countdown](#2-seen-question-exclusion--parallel-3---2---1-launch-countdown)
+3. [Practice Engine Deep Dive (`PracticeService` + `PracticePage`)](#3-practice-engine-deep-dive-practiceservice--practicepage)
+4. [Worked Trace: 1-Player Timed Practice Session](#4-worked-trace-1-player-timed-practice-session)
+5. [Battle Concurrency Engine (`BattleService` `1–1,410`)](#5-battle-concurrency-engine-battleservice-11410)
+6. [Disconnect Grace, Multi-Tab Safety, Host Promotion & Cleanup Sweeps](#6-disconnect-grace-multi-tab-safety-host-promotion--cleanup-sweeps)
+7. [Worked Traces: 2-Player Match & 4-Player Edge-Case Timeline](#7-worked-traces-2-player-match--4-player-edge-case-timeline)
+8. [Live Testing Disconnects & Automated Battle Verification](#8-live-testing-disconnects--automated-battle-verification)
 
 ---
 
-## Part 2 — How WebSockets & STOMP Connect Browser and Server
+## 1. Architecture Comparison: Practice (Solo REST) vs Battle (Hybrid REST + STOMP)
 
-In a multiplayer battle, the server has to push updates simultaneously to 2–8 screens whenever *anyone* joins, gets ready, answers, drops Wi-Fi, or when time hits zero.
+| Dimension | Solo Practice Mode | Multiplayer Battle Mode |
+| --- | --- | --- |
+| **Server Service** | [`PracticeService.java`](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L1-L324) | [`BattleService.java`](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1-L1410) |
+| **Frontend Page** | [`PracticePage.tsx`](../frontend/src/pages/PracticePage.tsx#L1-L773) | [`BattleRoomPage.tsx`](../frontend/src/pages/BattleRoomPage.tsx#L1-L1168) |
+| **Protocol** | Pure HTTP/HTTPS REST | Hybrid: HTTP REST (`POST /rooms`, `/join`, `/start`, `/next`, `GET`) + STOMP WebSocket (`/app/...`, `/topic/room/{code}`, `/user/queue/...`) |
+| **Entities** | `PracticeSession` + `PracticeQuestion` + `UserCategoryStats` | `BattleRoom` + `BattleParticipant` + `BattleQuestion` + `BattleAnswer` |
+| **Concurrency Model** | Single owner per session (`loadOwnedSession`) | `256` striped locks (`lockFor`) + `TransactionTemplate` inside `synchronized` + `4`-thread `battle-scheduler` |
+| **Match Timer** | Server validates `expiresAt` (`DEFAULT_DURATION_SECONDS = 180` if unset); client ticks every `250ms` + `350ms` finalize probe | Server schedules deadline future on `battle-scheduler`; client ticks every `250ms` + `-800ms` REST fallback probe |
+| **UI Step Speed** | Instant `0ms` card transition via `useSerializedStepQueue` | Instant `0ms` card transition via `useSerializedStepQueue` |
+| **DB Cleanup Policy** | Deleted on user logout (`cleanupSessionsOnLogout`) + `15m` sweep (`COMPLETED > 60m`, `IN_PROGRESS > 120m`) | Deleted on user logout when inactive (`handleUserLogout`) + `15m` sweep on finished/stale rooms |
 
-### STOMP Channels Setup ([WebSocketConfig.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/WebSocketConfig.java#L47-L67))
+### Why Battle Uses Hybrid REST + STOMP (and Why Not All-WebSocket or HTTP Polling)
 
-| Setting | Value | Plain Purpose |
-|---|---|---|
-| **Connection endpoint** | `/ws` (`Line 50`) | WebSocket door (`ws://localhost:8080/ws` or `wss://.../ws`), allowed only for origins in `allowedOriginPatterns` |
-| **Server-to-Client prefixes** | `/topic`, `/queue` (`Line 57`) | `/topic/...` broadcasts to everyone subscribed (e.g. a room); `/queue/...` delivers to one specific player |
-| **Client-to-Server prefix** | `/app` (`Line 59`) | Any frame Chrome sends to `/app/...` calls a Java `@MessageMapping` controller function |
-| **Per-user prefix** | `/user` (`Line 61`) | Lets `SimpMessagingTemplate.convertAndSendToUser(username, "/queue/battle", ack)` deliver private points only to that user |
-
-### Complete List of Channels in Quiz Royale
-
-| Destination | Who Sends / Receives | Payload | When It Fires |
-|---|---|---|---|
-| `/app/room/{roomCode}/ready` | Player → Server | `{ "ready": true \| false }` | Guest toggles Ready in the lobby |
-| `/app/room/{roomCode}/start` | Host → Server | `{}` | Host clicks Start Match |
-| `/app/room/{roomCode}/answer` | Player → Server | `{ "questionNumber": 1, "selectedOption": "B" }` | Player clicks an option during gameplay |
-| `/topic/room/{roomCode}` | Server → All Players in Room | `BattleRoomEvent` | Broadcasts `PLAYER_JOINED`, `PLAYER_LEFT`, `PLAYER_DISCONNECTED`, `PLAYER_RECONNECTED`, `READY_CHANGED`, `MATCH_STARTED`, `PROGRESS_UPDATED`, `MATCH_COMPLETED`, `ROOM_CANCELLED` |
-| `/user/queue/battle` | Server → Submitter Only | `BattleSubmissionAck` | Private confirmation (`accepted`, `questionNumber`, `selectedOption`, `reason`) confirming the pick is saved without spoiling right/wrong before match end |
-| `/user/queue/errors` | Server → Sender Only | `{ status, message, timestamp }` | `BattleWebSocketController.@MessageExceptionHandler` sends clean error messages privately |
-| `/app/ping` -> `/topic/pong` & `/app/ping/private` -> `/user/queue/reply` | Two-way (Client <-> Server) | `PingMessage` / `PingResponse` | Used by `/socket-test` (`SocketTestPage.tsx` + `WebSocketPingController.java`) for testing connections |
-
-### How STOMP Login Checks Work ([WebSocketConfig.java#L73-L115](../backend/src/main/java/com/quizroyale/quiz_royale/config/WebSocketConfig.java#L73-L115))
-
-Browsers cannot easily add HTTP `Authorization` headers on standard `new WebSocket()` requests. So:
-
-1. `SecurityConfig` lets the initial `/ws/**` tunnel open (`permitAll()`), restricted by allowed domain origins.
-2. `@stomp/stompjs` in [useBattleSocket.ts](../frontend/src/services/useBattleSocket.ts#L91-L93) sends your JWT inside the **STOMP `CONNECT` message**:
-   ```ts
-   connectHeaders: { Authorization: `Bearer ${token}` }
-   ```
-3. Spring's `JwtStompAuthInterceptor.preSend()` (`ChannelInterceptor` = pre-routing gatekeeper running before any frame enters a controller or room) checks every incoming STOMP message:
-   - Grabs the message headers cleanly using `MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class)` (important so the user stays saved on all future messages in that socket!).
-   - On `CONNECT`: checks `"Bearer "`, validates JWT via `jwtService.extractUsernameIfValid(token)`, loads `User` from SQL, builds `UsernamePasswordAuthenticationToken(user, null, [ROLE_...])`, and saves `accessor.setUser(authToken)`. Because our `User` implements Java's standard `Principal` interface, `Principal.getName()` inside `@MessageMapping` gives the verified player's username!
-   - On `SEND` or `SUBSCRIBE`: blocks right away with `"Unauthenticated STOMP session"` if `accessor.getUser() == null`.
-
-### How `useBattleSocket.ts` Connects & Auto-Recovers ([services/useBattleSocket.ts](../frontend/src/services/useBattleSocket.ts#L33-L190))
-
-1. Chooses WebSocket URL via `buildWsUrl()`: `VITE_WS_URL` -> `VITE_API_BASE_URL` converted to `wss://`/`ws://` -> current page origin + `/ws`.
-2. Enables automatic reconnect (`reconnectDelay: 2500` ms) and `10000ms` heartbeats (small automatic keep-alive ping signals sent every `10s` both ways so routers, Wi-Fi gateways, and cloud proxies don't cut off idle lobby/match sockets, and silent disconnects start the `30s` grace timer promptly).
-3. Stores `onEvent`, `onAck`, and `onWsError` inside React `useRef` boxes (`Lines 44–49`) so UI re-renders never tear down the active TCP WebSocket connection.
-4. Subscribes to all three topics/queues inside `onConnect` (`Lines 100–125`) and uses an `isDisposed` cleanup guard + `1500ms` reconnect warning timer (or immediate `navigator.onLine === false` / `'offline'` event) so normal connection setup, match-end teardown, or brief blips never show false disconnect warnings.
-5. **Important reconnect catch-up ([BattleRoomPage.tsx#L345-L361](../frontend/src/pages/BattleRoomPage.tsx#L345-L361)):**
-   ```ts
-   useEffect(() => {
-     if (wsStatus === 'connected' && isParticipant) {
-       awaitQueue()
-         .then(() => battleApi.joinRoom(normalizedCode))
-         .then((s) => syncFromState(s))
-         .catch(() => {});
-     }
-   }, [wsStatus, isParticipant, normalizedCode, awaitQueue, syncFromState]);
-   ```
-   Every time the socket reaches `'connected'` (including on `MATCH_STARTED` refresh or right after a dropped Wi-Fi auto-reconnect), `BattleRoomPage` awaits any pending local answer save and calls `POST /api/battle/rooms/{code}/join` over REST to fetch the server's up-to-date room state (`matchDeadline`, your own `currentQuestion`, spoiler-free `questions[]`, your locked `selectedOption`, `viewerFinished`, or final `review[]`). Meanwhile, both Host (`handleStartMatch` -> `beginLaunchSequence()`) and Guests (`MATCH_STARTED` event -> `beginLaunchSequence()`) see the `3 -> 2 -> 1` launch countdown (`launchPending` keeps quiz hotkeys locked until launch finishes!).
+| Rejected Pure Option | Why Rejected in Quiz Royale | Hybrid REST + STOMP Advantage |
+| --- | --- | --- |
+| **All HTTP Polling (every `1s`)** | Wastes server CPU and database reads for rooms where nobody is clicking, delays live scoreboard updates by up to `1–2s`, and makes disconnect detection imprecise. | Server pushes `RoomEventMessage` frames over persistent WebSocket only when actual state changes occur. |
+| **All WebSocket (zero REST)** | STOMP `SEND` frames do not return synchronous HTTP `400`/`403`/`404`/`409` JSON errors directly to a `fetch()` await caller, making room creation, error forms, and full-state reconnect hydration harder. | REST cleanly handles `create`, `join`, `getState` reconnect sync, and ordered `next` navigation; STOMP handles real-time broadcasts, private user acks, and TCP disconnect detection. |
 
 ---
 
-## Part 3 — Inside the Live Battle Engine ([BattleService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java))
+## 2. Seen-Question Exclusion & Parallel `3 -> 2 -> 1` Launch Countdown
 
-### Why Both `Practice` and `Battle` Timers Are Always Checked by the Server
+Both Practice and Battle prevent players from encountering repeated questions across recent games in a browser session without adding extra per-user database join tables:
 
-When docs say `"server-authoritative timers"`, it simply means: the **server clock decides**, never the user's browser clock. Someone could open Chrome DevTools and pause JavaScript or fake a slower clock locally, so `PracticeService` saves a whole-session `sessionDeadline` and `BattleService` saves a whole-battle UTC `matchDeadline` on the backend and compares `Instant.now().isAfter(deadline)` before accepting picks or `Next` clicks. The browser's `250ms` timer is only a visual countdown for the player.
+1. **Client Reads Tab-Scoped Exclusions:** [`seenQuestions.ts`](../frontend/src/services/seenQuestions.ts#L55-L64) reads recent question IDs (up to `MAX_RECORDED_GAMES = 25` games per bucket) stored in `window.sessionStorage` (which browsers automatically erase when the tab closes, while `readState` and `clearSeenQuestionIds` also sweep any leftover legacy `localStorage` keys prefixed with `qr_seen_questions_`).
+2. **Parallel Launch Animation (`Promise.all`):** In [`PracticePage.tsx`](../frontend/src/pages/PracticePage.tsx#L274-L303) (`handleStart`), React calls `Promise.all([practiceApi.start(payload), startCountdown()])`; in [`BattleRoomPage.tsx`](../frontend/src/pages/BattleRoomPage.tsx#L413-L431), [`MatchCountdownOverlay`](../frontend/src/components/MatchCountdownOverlay.tsx#L11-L94) animates **`3 -> 2 -> 1`** (`stepMs = 550` per step) while Spring Boot selects unseen questions and snapshots them to PostgreSQL/H2. By the time `1` finishes, question payloads are already hydrated in browser memory.
+3. **Unseen-First Selection (`QuestionService`):** Spring Boot filters matching questions excluding `excludeQuestionIds`. Whenever enough unseen questions exist, it draws randomly from unseen questions; only once the unseen pool for that category/difficulty is exhausted does it fall back cleanly to random selection across the full bank so matches never fail due to insufficient unseen questions.
+4. **Recording & Automatic Disposal:** Once active questions load ([`PracticePage.tsx` `L108–114`](../frontend/src/pages/PracticePage.tsx#L108-L114), [`BattleRoomPage.tsx` `L238–244`](../frontend/src/pages/BattleRoomPage.tsx#L238-L244)), received IDs are recorded into `sessionStorage`. When the user logs out, exceeds their `24h` JWT lifetime, or closes the tab, `sessionStorage` is wiped automatically.
 
-### 1. Creating Safe Room Codes (`Lines 63–64, 1379–1391`)
+---
 
-Picks 6 random characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (leaves out lookalike characters `0`, `O`, `1`, `I`) using `SecureRandom` and checks the DB (`existsByRoomCode`) so codes never collide.
+## 3. Practice Engine Deep Dive (`PracticeService` + `PracticePage`)
 
-### 2. Per-Room Locks (`LOCK_STRIPES = 256`, `Lines 66, 87, 112–114, 1176–1178`)
+### Complete Practice Lifecycle Diagram
 
-```java
-private Object lockFor(String code) {
-    return lockStripes[Math.floorMod(code.hashCode(), LOCK_STRIPES)];
-}
+```mermaid
+sequenceDiagram
+    actor Player
+    participant Page as "PracticePage.tsx + useSerializedStepQueue"
+    participant API as "PracticeController + PracticeService"
+    participant DB as "PostgreSQL / H2"
+
+    Player->>Page: "Select category, difficulty, count + click Start"
+    par "Parallel Start & Visual Countdown"
+        Page->>Player: "Show MatchCountdownOverlay (3 -> 2 -> 1)"
+    and "Authoritative Snapshot Creation"
+        Page->>API: "POST /api/practice/start (with excludeQuestionIds)"
+        API->>DB: "Insert PracticeSession + N PracticeQuestion snapshots"
+        API-->>Page: "201 PracticeSessionResponse (all N snapshots without correctOption)"
+    end
+
+    Player->>Page: "Press key A-D or click option on Question 0"
+    Player->>Page: "Press Enter or click Next Question"
+    Page->>Player: "Instant 0ms transition to Question 1 (in-memory array)"
+    Page->>API: "Background queue: POST /answer -> POST /next"
+    API->>DB: "Persist selectedOption, isCorrect, increment UserCategoryStats"
+    API-->>Page: "200 updated PracticeSessionResponse"
+
+    Note over Page,API: "Clock ticks every 250ms; 350ms after expiresAt client runs GET /api/practice/{id}"
+    Player->>Page: "Finish last question or timer expires"
+    Page->>API: "awaitQueue() + GET or POST completion"
+    API->>DB: "Mark status = COMPLETED + calculate accuracy"
+    API-->>Page: "200 PracticeSessionResponse (with correctOption + explanation)"
 ```
 
-- All actions for room `K7M2P9` grab the same lock object, so two simultaneous `submitAnswer` / `advanceQuestion` clicks (or the battle deadline timer firing at the exact same millisecond) wait in line and run strictly one after another — never double-completing the room or overwriting scores.
-- Meanwhile, players in room `A4B7C2` map to a different lock object and run freely without waiting behind room `K7M2P9`.
+### Line-by-Line Inspection of [`PracticeService.java`](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L1-L324)
 
-### 3. Lock -> Save SQL -> Unlock -> Send Messages (`TransactionTemplate`)
+- **Defaults & Retention Constants ([`L29-L31`](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L29-L31)):**
+  - `DEFAULT_DURATION_SECONDS = 180` (`3` minutes if request omits explicit duration).
+  - `COMPLETED_SESSION_TTL = 60` minutes; `ABANDONED_SESSION_TTL = 120` minutes.
+- **`startSession(userId, request)` ([`L48-L103`](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L48-L103)):**
+  1. Validates active category/difficulty selection via `QuestionService`, forwarding `request.excludeQuestionIds()`.
+  2. Creates `PracticeSession` with `status = IN_PROGRESS`, `startedAt = Instant.now()`, `expiresAt = startedAt + durationSeconds`.
+  3. Iterates selected `Question` rows, creating immutable `PracticeQuestion` snapshot entities copying prompt, A–D choices, `correctOption`, category, difficulty, and explanation with zero FK reference back to `questions`.
+- **`submitAnswer(userId, sessionId, request)` ([`L106-L151`](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L106-L151)):**
+  1. Calls `loadOwnedSession(userId, sessionId)` ([`L224-L236`](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L224-L236)) verifying ownership (`403` / `404` otherwise).
+  2. Calls `finalizeExpiredSessionIfNeeded(session)` ([`L244-L256`](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L244-L256)): if `Instant.now()` passed `expiresAt`, marks `COMPLETED` cleanly instead of scoring post-deadline answers.
+  3. Delegates answer persistence to `recordAnswer` ([`L258-L275`](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L258-L275)): checks idempotency / immutability per question index and calls `recordCategoryAttempt` ([`L317-L323`](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L317-L323)) to update aggregate counts in `UserCategoryStats` (persisted permanently as historical user analytics).
+- **`nextQuestion(userId, sessionId)` ([`L154-L196`](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L154-L196)):** Advances `currentQuestionIndex`; when advancing past the final question, invokes `markSessionCompleted` ([`L277-L281`](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L277-L281)) so `correctOption` and explanations unlock cleanly.
+- **Session Queries & Cleanup:**
+  - `getSession` ([`L199-L205`](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L199-L205)): auto-finalizes if expired via `isSessionExpired` ([`L238-L242`](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L238-L242)) before returning response.
+  - `getCategoryStats` ([`L208-L222`](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L208-L222)): returns per-category attempt & accuracy rows.
+  - `cleanupSessionsOnLogout(userId)` ([`L284-L292`](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L284-L292)): called during `POST /api/auth/logout` to drop temporary `PracticeSession` + `PracticeQuestion` snapshots immediately (`UserCategoryStats` stays intact!).
+  - `cleanupStalePracticeSessions()` ([`L294-L315`](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L294-L315)): `@Scheduled` cleanup task (`app.cleanup.interval-ms`, default `15` min) purging old completed/abandoned practice snapshots so database size remains bounded even when users close tabs without logging out.
 
-Every room update follows one strict order:
-1. Acquire `synchronized (lock)`
-2. Run `transactionTemplate.execute(...)` -> DB edits **finish committing** to H2/PostgreSQL BEFORE leaving the lock!
-3. Release `synchronized (lock)`
-4. Call `publishEvents(outboundEvents)` and schedule/cancel timers
+---
 
-Why not simply put `@Transactional` on the method? Because `@Transactional` commits **after** returning from the method — which would open `synchronized (lock)` *before* the DB saved changes! Using `TransactionTemplate` inside `synchronized` guarantees SQL commits before another thread or WebSocket listener reads the DB.
+## 4. Worked Trace: 1-Player Timed Practice Session
 
-### 4. Why WebSockets Need Background Daemon Timer Threads (`Lines 82–86, 117–120, 718–742, 901–987`)
+| Wall Time | Event / Call | Server State (`PracticeSession` #104) | Browser State (`PracticePage.tsx`) |
+| --- | --- | --- | --- |
+| `00:00.000` | Player clicks Start (`5` TECH questions, `180s`, unseen `excludeQuestionIds: [12, 45, 78]`) | `POST /api/practice/start` selects 5 unseen questions, snapshots rows `#1..#5`, sets `expiresAt = 00:03:00` | `MatchCountdownOverlay` shows `3`, `2`, `1` while API resolves in parallel |
+| `00:01.650` | Countdown ends | `status = IN_PROGRESS`, `currentQuestionIndex = 0` | Renders Question `1 of 5`; records 5 IDs in `sessionStorage`; `250ms` clock starts |
+| `00:12.400` | Player presses `B` then `Enter` | `submitAnswer(0, "B")` marks `isCorrect=true`, updates `TECH` stats; `nextQuestion` sets index `1` | React switches card `0 -> 1` in **`0ms`**, executing REST mutations sequentially via `useSerializedStepQueue` |
+| `01:40.000` | Player completes Questions `2..5` rapidly | Index reaches end -> `markSessionCompleted()` sets `status = COMPLETED`, `completedAt = 01:40` | `handleNext` executes `await enqueue + awaitQueue()`, then reveals score card + A–D answers + explanations |
+| Later (`Logout` or `60m` TTL) | User signs out OR `@Scheduled` runs | `PracticeSession` #104 & its `5` `PracticeQuestion` rows deleted; `UserCategoryStats` (`TECH`) retains +5 attempts | `sessionStorage` seen IDs cleared cleanly |
 
-- **Why background timer threads are used here (and why `4` threads supports many rooms):** Normally Spring WebMVC runs Java code on Tomcat's reusable HTTP worker pool *only while processing a request* — and open idle WebSocket connections themselves hold **`0` worker threads** because Tomcat's NIO `Poller` watches silent sockets passively until a STOMP frame actually arrives or leaves. In a real-time WebSocket battle, however, a `30s–30m` continuous room deadline or a `30`-second disconnect grace window must fire **even if every player sits completely silent on Question 1**. `Executors.newScheduledThreadPool(4, ...)` (`Lines 82–86`) creates `4` reusable background timer threads named `"battle-scheduler"`. Pending `ScheduledFuture` deadlines sit inside the scheduler's delay queue holding **`0` threads** while counting down — so `4` threads does **not** cap active battle rooms at `4`! A scheduler thread wakes briefly **only when a deadline actually reaches zero** to run `completeMatchByTimeout` or disconnect cleanup, then returns to wait for the next due event.
-- **What `thread.setDaemon(true)` ("daemon thread") means:** Java treats threads as either **normal (user) threads** (which stop Java from shutting down until they finish) or **daemon threads** (background helper threads that Java automatically shuts down when the main program exits). Marking those `4` `"battle-scheduler"` threads with `thread.setDaemon(true)` (alongside `@PreDestroy shutdownScheduler()` at `Lines 117–120`) guarantees that stopping the server or restarting Docker never hangs waiting for idle battle timer threads.
+---
 
-The scheduler manages two thread-safe `ConcurrentHashMap` registries:
-- `activeRoomTimers` (key = `roomCode`): holds the whole-battle countdown (`matchDeadline -> completeMatchByTimeout`). Cancelled immediately by `cancelRoomTimer(code)` if every connected player finishes all questions via `Next` early, host cancels, or all players leave.
-- `disconnectTimers` (key = `roomCode + ":" + username`): holds the `30s` reconnect countdown (`disconnectGraceSeconds`) when a player loses all open WebSocket connections. Cancelled if they return within `30s`.
+## 5. Battle Concurrency Engine (`BattleService` `1–1,410`)
 
-### 5. Flat Scoring & 3-Step Ranking Tie-Breaker (`Lines 65, 679–716, 1273–1318`)
+Multiplayer matches allow multiple players (`joinRoom`, `toggleReady`, `submitAnswer`, `advanceQuestion`, STOMP `SessionDisconnectEvent`) AND background timer threads (`battle-scheduler`) to hit the same `roomCode` concurrently. Without strict serialization, two threads answering simultaneously could overwrite each other's score, emit out-of-order broadcasts, or leak partial database writes.
 
-For every accepted answer submitted before `matchDeadline`:
+### Five Core Concurrency Mechanisms in [`BattleService.java`](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1-L1410)
 
-```java
-long elapsedMs = (qStart != null) ? Math.max(0L, Duration.between(qStart, now).toMillis()) : 0L;
-boolean isCorrect = (selectedOption == question.getCorrectOption());
-int points = isCorrect ? POINTS_PER_CORRECT : 0; // POINTS_PER_CORRECT = 100
+1. **`256` Striped Room Locks (`lockFor(roomCode)` [`L1176-L1178`](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1176-L1178)):**
+   - **Why not `synchronized` on the whole method?** Locking all of `BattleService` would force Room `AAA111` players to wait behind Room `ZZZ999` database writes.
+   - **Why not `synchronized(battleRoom)`?** Each JPA query creates a distinct `BattleRoom` object instance in memory; locking on transient JPA entities provides zero mutual exclusion.
+   - **Solution:** A fixed array of `256` lock objects indexed by `(roomCode.hashCode() & 0xFF)` (deterministic non-negative bitmask). All operations touching `K7M2P9` acquire the exact same monitor, guaranteeing zero deadlocks and non-blocking execution across distinct rooms.
+2. **`TransactionTemplate` Inside `synchronized(lock)`:**
+   - **Why Spring `@Transactional` on the method fails:** Spring's `@Transactional` proxy commits AFTER the method returns (outside `synchronized`). If a method uses `synchronized` inside an `@Transactional` wrapper, Thread A releases the JVM monitor *before* Postgres commits! Thread B acquires the monitor immediately and reads stale pre-commit database state.
+   - **Solution:** `BattleService` runs `transactionTemplate.execute(...)` *strictly inside* `synchronized(lockFor(roomCode))`, committing SQL updates to Postgres BEFORE releasing the JVM lock.
+3. **Publishing STOMP Events Outside the Lock (`publishEvents`, [`L1345-L1349`](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1345-L1349)):**
+   - After `transactionTemplate.execute(...)` commits AND after releasing `synchronized(lock)`, `publishEvents(events)` sends frames via `SimpMessagingTemplate` to `/topic/room/{code}`. When subscribers immediately hit `GET /api/battle/rooms/{code}` upon receiving an event, the committed rows are already readable.
+4. **Dedicated `4`-Thread `battle-scheduler` Daemon Executor ([`L84-L88`](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L84-L88), [`L119-L122`](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L119-L122), [`L1095-L1122`](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1095-L1122)):**
+   - `startMatch` schedules `completeMatchByTimeout` (`L718–742`) at `endsAt`. If all participants finish early (`finalizeMatch` `L744–769`), the scheduled future is cancelled cleanly; on Spring shutdown (`@PreDestroy`), the executor shuts down cleanly so no dangling timers remain.
+5. **Viewer Isolation (`buildStateResponse`, [`L1187-L1271`](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1187-L1271)):**
+   - During `IN_PROGRESS`, `buildStateResponse(room, viewerUserId)` omits `correctOption` and `explanation` completely and populates `selectedOption` ONLY when `viewerUserId` equals the caller's own user ID. Broadcasts on `/topic/room/{code}` carry `RoomEventMessage` progress summaries — never per-user answers or answer keys.
+
+### Concurrency Sequence Diagram: Simultaneous Answers & Match Completion
+
+```mermaid
+sequenceDiagram
+    participant P1 as "Player 1 STOMP (/app/battle/K7M2P9/answer)"
+    participant P2 as "Player 2 STOMP (/app/battle/K7M2P9/answer)"
+    participant Lock as "lockFor('K7M2P9') [1 of 256]"
+    participant Tx as "TransactionTemplate + PostgreSQL"
+    participant Broker as "SimpleBroker (/topic + /user/queue)"
+
+    P1->>Lock: "Thread A acquires lock for K7M2P9"
+    P2->>Lock: "Thread B blocks waiting on lock"
+    Lock->>Tx: "Thread A begins DB transaction"
+    Tx->>Tx: "Record P1 answer, score++, check allFinished=false"
+    Tx-->>Lock: "COMMIT Thread A transaction"
+    Lock-->>P1: "Thread A releases lock BEFORE publishEvents()"
+    P1->>Broker: "Send AnswerSubmissionAck -> /user/queue/battle (P1)"
+    P1->>Broker: "Send PROGRESS_UPDATED -> /topic/room/K7M2P9"
+
+    Lock->>Tx: "Thread B immediately acquires lock & reads committed P1 state"
+    Tx->>Tx: "Record P2 final answer, cancel deadline timer, set status = COMPLETED"
+    Tx-->>Lock: "COMMIT Thread B transaction"
+    Lock-->>P2: "Thread B releases lock"
+    P2->>Broker: "Send AnswerSubmissionAck -> /user/queue/battle (P2)"
+    P2->>Broker: "Send MATCH_COMPLETED -> /topic/room/K7M2P9"
 ```
 
-- Right answer -> **`100` pts** (recorded internally in SQL, hidden from live broadcasts until `MATCH_COMPLETED`).
-- Wrong answer or skipped/unreached question when the battle timer runs out -> **`0` pts** (`totalResponseTimeMs` accumulates `elapsedMs` for every submitted answer).
-- **Leaderboard ranking order (`sortFinalStandings`, `Lines 1273–1280`):**
-  1. Highest `score` (`DESC`)
-  2. Lowest cumulative answer time `totalResponseTimeMs` (`ASC`)
-  3. Earliest room join time `joinedAt` (`ASC`)
+---
 
-### 6. Multiple Tabs, Self-Paced `Next` & `30s` Grace Window (`Lines 589–677, 774–989, 1180–1185`)
+## 6. Disconnect Grace, Multi-Tab Safety, Host Promotion & Cleanup Sweeps
 
-- **Multiple browser tabs (`userActiveSessions`):** Stores every open STOMP `sessionId` per username. Closing a spare tab removes one ID; as long as another tab is still open (`!sessions.isEmpty()`), you stay `connected = true`.
-- **Self-Paced `Next` & early completion (`advanceQuestion`, `Lines 589–677`):** Clicking **`Next`** moves **only you** (`participant.currentQuestionIndex + 1`) — never touching rivals. When you click `Next` after your last question (`currentOrder + 1 == questionCount`), your `finished` becomes `true`. `hasEveryConnectedPlayerFinished` (`Lines 1180–1185`) checks `connected == true` users ONLY (`connected.stream().allMatch(BattleParticipant::isFinished)`), so 1 dropped offline player never blocks finished online players!
-- **Last tab closes (`Lines 860–909`):** Sets `connected = false`, broadcasts `PLAYER_DISCONNECTED`, and schedules `handleDisconnectGraceExpired` after `30s`.
-- **When `30s` expires (`Lines 922–989`):**
-  - If still in `WAITING` lobby: removes the missing player (hands host to another player if needed, or cancels an empty room).
-  - If `IN_PROGRESS`: promotes another connected host (`promoteConnectedHostInProgress`), cancels match (`ROOM_CANCELLED`) if 0 connected players remain, otherwise checks `hasEveryConnectedPlayerFinished` in case remaining online players already finished.
+```mermaid
+sequenceDiagram
+    actor PlayerA
+    participant WS as "WebSocketConfig + BattleService (activeSessions)"
+    participant Sched as "battle-scheduler (30s Grace)"
+    participant Room as "Other Players (/topic/room/K7M2P9)"
 
-### 7. The 7-Step Guard Checklist Inside `submitAnswer()` (`Lines 486–574`)
+    Note over PlayerA,WS: "Scenario 1: Multi-tab open — Tab 1 closes while Tab 2 stays connected"
+    PlayerA->>WS: "Tab 1 TCP drop -> handleWebSocketDisconnected"
+    WS->>WS: "Remove Tab 1 sessionId; PlayerA still has 1 active STOMP session -> DO NOTHING"
 
-Every STOMP `/app/room/{code}/answer` frame passes through these ordered checks before saving an answer (sending a private `BattleSubmissionAck(accepted: false, reason: ...)` to `/user/queue/battle` if anything fails):
+    Note over PlayerA,WS: "Scenario 2: Last tab drops -> 30s grace timer begins"
+    PlayerA->>WS: "Last STOMP session drops -> markParticipantDisconnected()"
+    WS->>Room: "Broadcast PARTICIPANT_DISCONNECTED (connectionStatus = DISCONNECTED)"
+    WS->>Sched: "Schedule handleDisconnectGraceExpired(+30s)"
 
-1. **Valid input (`Lines 488–497`):** Checked before locking — rejects missing `selectedOption` or `questionNumber < 1`.
-2. **Room & user exist (`Lines 508–513`):** Inside `synchronized (lockFor(code))` + `TransactionTemplate`, verifies both caller and room exist (`"Room or user not found"`).
-3. **Match active (`Lines 514–516`):** Rejects if `room.status != IN_PROGRESS` (`"Match is not in progress"`).
-4. **Before whole-battle deadline (`Lines 517–520`):** Checks `now.isAfter(room.getMatchDeadline())` — if time expired, finalizes scores for everyone immediately!
-5. **In this room & still playing (`Lines 522–530`):** Verifies `battle_participants` row and `!participant.isFinished()`.
-6. **Active question for that player (`Lines 532–542`):** Checks `request.questionNumber() - 1 == participant.getCurrentQuestionIndex()` (`"Question is not your active question"`).
-7. **First answer only (`Lines 544–550`):** Checks `existsByBattleQuestionIdAndUserId` (backed by DB `@UniqueConstraint`) and blocks duplicates (`"Duplicate submission: you already answered this question"`).
+    alt "PlayerA reconnects inside 30 seconds (SessionConnectEvent + SUBSCRIBE)"
+        PlayerA->>WS: "Re-establish STOMP -> markParticipantReconnected()"
+        WS->>Sched: "Cancel 30s forfeit timer"
+        WS->>Room: "Broadcast PARTICIPANT_RECONNECTED"
+    else "30 seconds pass without reconnect"
+        Sched->>WS: "handleDisconnectGraceExpired(K7M2P9, PlayerA)"
+        WS->>WS: "Mark disconnected forfeit; if PlayerA was host, promote earliest active participant"
+        WS->>Room: "Broadcast PARTICIPANT_LEFT (+ HOST_TRANSFERRED if host changed)"
+        WS->>WS: "Check if remaining active participants finished -> finalizeMatch if applicable"
+    end
+```
 
-### 8. Cancelling, Safe Leaving & Automatic DB Cleanup (`Lines 276–390, 991–1089`)
-
-- **Host cancels (`cancelRoom`, `Lines 357–390`):** Host only (`403` otherwise); stops room timer (`cancelRoomTimer`), sets `CANCELLED`, clears `matchDeadline`, and broadcasts `ROOM_CANCELLED`.
-- **Leaving & viewerless cleanup (`leaveRoom`, `Lines 276–355`):** If `WAITING` reaches `0` players (or `IN_PROGRESS` reaches `0` connected players), cancels timers and closes as `CANCELLED` — otherwise passes host smoothly to another connected player (or completes early if remaining connected players all finished). Once `COMPLETED`/`CANCELLED`, each leaving viewer (`Back to Hub`) marks `connected = false` and triggers `deleteRooms` the moment zero connected viewers remain.
-- **Logout & `@Scheduled` fallback (`Lines 991–1089`):** `handleUserLogout` disconnects logged-out viewers from finished rooms without disturbing other active viewers, while `@Scheduled cleanupStaleBattleRooms` (`app.cleanup.interval-ms=900000`) deletes stale finished/cancelled (`30m`) and waiting (`120m`) rooms plus `battle_answers` under per-room locks.
-- **Exception-safe background timers:** `safeCompleteMatchByTimeout`, `safeHandleDisconnectGraceExpired`, and `scheduleMatchTimeout` catch `Exception` inside their lambdas so an unexpected glitch never terminates a background timer thread.
-
-### 9. Broadcast Isolation (`buildStateResponse`, `SubmissionOutcome` & Frontend State Merging)
-- **Why room broadcasts pass `viewerUserId = null` (`BattleService` `Lines 1187–1271`):** Because players move through questions independently via `Next`, Alice could be reading Question #3 while Bob is on Question #1. Shared broadcasts sent to `/topic/room/{code}` pass `viewerUserId = null` so `currentQuestion` stays `null` and `review` stays `[]`. Each player's private question and post-match `review[]` come strictly from direct REST responses (`getRoom`, `joinRoom`, `advanceQuestion`) where `viewerUserId = currentUser.getId()`.
-- **How `BattleRoomPage` protects local question state (`Lines 292–336`):** When a broadcast `BattleRoomEvent` arrives updating `leaderboard`, React merges `ev.room` into local state while preserving `questions[]`, your active `currentQuestion`, `viewerFinished`, and `review` so rival progress ticks never overwrite your screen (and `syncFromState` at `Lines 202–265` skips overwriting active picks while `hasPending()` and idempotently records `questionId`s into `seenQuestions.ts`). Meanwhile, `MATCH_COMPLETED`, `ROOM_CANCELLED`, and errors call `stopLaunchSequence()` to cancel any in-flight `3 -> 2 -> 1` countdown cleanly.
-- **Returning timer actions safely (`SubmissionOutcome` & `AdvanceOutcome`, `Lines 1393–1409`):** Tiny private Java `record` containers let `TransactionTemplate` return whether a timer expired or should be cancelled so `BattleService` schedules/cancels background tasks *after* leaving `synchronized (lock)`.
+### Detailed Rules (`BattleService.java` Line References)
+- **WebSocket Presence Tracking (`L773–912`):** `BattleService` maintains an in-memory map tracking active STOMP `sessionId`s per `(roomCode, userId)` so opening two tabs for the same account never drops a player simply because they closed one redundant tab.
+- **Disconnect Grace & Host Transfer (`L914–989`, `L1124–1185`):** Once zero live STOMP sessions remain for a player, `battle-scheduler` waits `battle.disconnect-grace-seconds` (`30s`). If the player stays offline across the window:
+  - In `LOBBY`: player is removed; if `host`, host transfers to the earliest remaining participant (or cancels the room if empty).
+  - In `IN_PROGRESS`: player transitions cleanly so remaining connected players are never deadlocked waiting on an offline opponent, and `HOST_TRANSFERRED` is broadcast whenever the host departed.
+- **Leaderboard Ranking & Tie-Break Order (`L1273–1343`):**
+  1. Highest **score** (total correct answers) first.
+  2. Lowest **`totalTimeMs`** / earliest **`finishedAt`** (faster player wins ties!).
+  3. Completed status ahead of forfeited/uncompleted participants.
+  4. Deterministic participant ID / join tiebreaker.
+- **Automatic Storage Hygiene (`L991–1091`):**
+  - `handleUserLogout(userId)` (`L991–1029`): immediately cleans up non-active/completed room history for logging-out users while safeguarding any ongoing multiplayer room still occupied by other players.
+  - `cleanupStaleBattleRooms()` (`L1031–1091`): runs every `app.cleanup.interval-ms` (`900000ms` = `15` min) via `@Scheduled`, calling `deleteRooms` using bulk JPQL `deleteByRoomIds` cascades across `BattleAnswer` -> `BattleQuestion` -> `BattleParticipant` -> `BattleRoom`.
 
 ---
 
-## Part 4 — Worked Example #1: 2-Player Battle (Self-Paced `Next`, Drop Recovery & Exact Tie-Breaker)
+## 7. Worked Traces: 2-Player Match & 4-Player Edge-Case Timeline
 
-Setup: **Host `alice`** creates room **`A4B7C2`** (`CPP`, `2 questions`, **`30s` battle timer**, `maxPlayers = 2`). **`bob`** joins. *(In a 2-player battle, the final podium shows **`1st`** with a Crown icon and **`2nd`** with a Medal icon — no 3rd card.)*
+### Case A: Clean 2-Player Battle (`K7M2P9` — `Alice` Host vs `Bob`, `3` Questions, `60s`)
 
-### Step-by-Step Timeline & Real Payloads
+| Time | Actor | Channel / Endpoint | Server Mutation (`BattleService`) | Observed on `Alice` & `Bob` UIs |
+| --- | --- | --- | --- | --- |
+| `00:00` | `Alice` | `POST /api/battle/rooms` | `createRoom` (`L137–157`): assigns code `K7M2P9`, inserts `LOBBY` room (`host = Alice`), selects `3` questions via `excludeQuestionIds` | `Alice` lands on `/battle/K7M2P9` lobby; WS `connected` pill green |
+| `00:08` | `Bob` | `POST /api/battle/rooms/K7M2P9/join` | `joinRoom` (`L159–218`): adds `Bob` participant; broadcasts `PARTICIPANT_JOINED` | `Alice` right rail & toast immediately display `Bob joined` |
+| `00:12` | `Bob` | `STOMP SEND /app/battle/K7M2P9/ready` (`{ready: true}`) | `toggleReady` (`L243–274`): updates `Bob.ready = true`, broadcasts `PARTICIPANT_READY_CHANGED` | `Alice`'s `Start Match` button enables |
+| `00:15` | `Alice` | `POST /api/battle/rooms/K7M2P9/start` | `startMatch` (`L395–484`): sets `IN_PROGRESS`, `endsAt = 01:15`, schedules deadline future, broadcasts `MATCH_STARTED` | Both screens launch `MatchCountdownOverlay` (`3 -> 2 -> 1`) and `250ms` timer |
+| `00:22` | `Alice` | `STOMP /answer` (`index: 0, "A"`) + `POST /next` | `submitAnswer` + `advanceQuestion`: `Alice` score `1`, `answeredCount = 1`, broadcast `PROGRESS_UPDATED` | `Alice` steps to Q2 in `0ms`; `Bob`'s right-rail progress bar moves for `Alice` |
+| `00:41` | `Alice` | Finishes Q3 (`POST /next`) | `Alice.finished = true`, `finishedAt = 00:41` (`totalTimeMs = 26,000ms`), `Bob` still answering | `Alice` enters waiting summary card while `Bob`'s progress bar updates live |
+| `00:49` | `Bob` | Finishes Q3 (`POST /next`) | Both finished -> cancels `01:15` timer -> `finalizeMatch` sorts standings -> broadcasts `MATCH_COMPLETED` | Both tabs immediately render Podium, Leaderboard, and Question-by-Question Review |
 
-#### 1. Lobby & WebSocket Connect
-1. `alice` creates room -> `POST /api/battle/rooms` (`{ category: "CPP", difficulty: "MEDIUM", questionCount: 2, durationSeconds: 30, maxPlayers: 2 }`) -> `201`: `A4B7C2`.
-2. `alice`'s `useBattleSocket` connects (`STOMP CONNECT` + `Authorization: Bearer <alice_jwt>`), subscribes to `/topic/room/A4B7C2`, `/user/queue/battle`, `/user/queue/errors`.
-3. `bob` joins `A4B7C2` -> `POST /api/battle/rooms/A4B7C2/join` -> server adds `bob` (`host: false, ready: false`), broadcasts `PLAYER_JOINED` to `/topic/room/A4B7C2` -> `alice` sees `2/2 players`.
-4. `bob` clicks **Mark Ready** -> `STOMP SEND /app/room/A4B7C2/ready` `{ "ready": true }` -> server broadcasts `READY_CHANGED`. `alice`'s **Start Match Now** button lights up (`allReady = true`).
+### Case B: 4-Player Match Edge Cases (`Host Disconnect + Early Finisher + Timeout Fallback + Grace Expiry`)
 
-#### 2. Match Start & Question 1 (`t = 0.0s`, Battle Deadline = `t = 30.0s`)
-5. `alice` clicks **Start Match Now** -> `STOMP SEND /app/room/A4B7C2/start` `{}`.
-6. Server shuffles 2 `CPP` questions, sets `IN_PROGRESS`, sets `matchDeadline = t0 + 30s`, starts `activeRoomTimers["A4B7C2"]` for `30,000 ms`, broadcasts `MATCH_STARTED` on `/topic/room/A4B7C2`, and both browsers fetch their personalized Q1 via `joinRoom`:
-   ```json
-   {
-     "roomCode": "A4B7C2",
-     "status": "IN_PROGRESS",
-     "durationSeconds": 30,
-     "matchDeadline": "2026-12-01T10:00:30Z",
-     "remainingSeconds": 30,
-     "viewerFinished": false,
-     "currentQuestion": {
-       "questionNumber": 1,
-       "totalQuestions": 2,
-       "questionText": "Which C++ cast removes constness safely only when the underlying object was not originally const?",
-       "optionA": "static_cast",
-       "optionB": "dynamic_cast",
-       "optionC": "const_cast",
-       "optionD": "reinterpret_cast",
-       "alreadyAnswered": false,
-       "selectedOption": null
-     }
-   }
-   ```
-7. **`t = 2.0s` — `alice` toggles options freely, then clicks `Next` with `C` (Right):**
-   - Option toggling stays purely local in `BattleRoomPage` (`0ms`, zero WebSocket emit, zero auto-lock).
-   - **`t = 2.5s`:** `alice` clicks **`Next Question`** (or presses `Enter`) -> `BattleRoomPage` jumps immediately (`0ms`) to Q2 while `useSerializedStepQueue` calls `POST /api/battle/rooms/A4B7C2/next` `{ "selectedOption": "C" }` sequentially in the background!
-   - Server records `+100` internal pts (`elapsedMs = 2500`), advances **ONLY `alice`** to Q2 (`bob` stays untouched on Q1), and broadcasts `PROGRESS_UPDATED` (`alice: 1/2 answered`, `score: 0` masked!). *(Legacy STOMP `/app/room/{code}/answer` also stays supported for backwards API compatibility.)*
-
-#### 3. Mid-Round Network Drop & Grace Recovery (`t = 2.5s -> 5.0s`)
-8. **`t = 2.5s` — `bob` loses Wi-Fi:**
-   - `SessionDisconnectEvent` sets `bob.connected = false`, starts 30s grace timer `disconnectTimers["A4B7C2:bob"]`, and broadcasts `PLAYER_DISCONNECTED` (`"bob disconnected (grace period: 30s)"`).
-9. **`t = 5.0s` — `bob`'s socket auto-reconnects (`reconnectDelay: 2500` ms):**
-   - `SessionConnectedEvent` cancels `disconnectTimers["A4B7C2:bob"]`, broadcasts `PLAYER_RECONNECTED`.
-   - `BattleRoomPage` calls `POST /api/battle/rooms/A4B7C2/join` -> restores `bob` cleanly on **Q1** with **`25s`** remaining on the continuous battle clock (`t0 + 30s`)!
-10. **`t = 12.8s` — `bob` picks `C` (Right), clicks `Next`, then finishes Q2 (`A`, Right) at `t = 14.8s`:**
-    - Meanwhile `alice` already answered Q2 (`A`, Right, `12,800 ms` spent on Q2 -> `14,800 ms` total) and clicked `Finish Battle` (`viewerFinished = true`, `score = 200` still hidden!).
-    - When `bob` clicks **`Finish Battle`** (`POST /next` on Q2), both connected players now have `finished = true` (`2 == 2`)!
-    - Server cancels `activeRoomTimers["A4B7C2"]`, unlocks true scores (`200` vs `200`, both `totalResponseTimeMs = 14,800 ms`!), breaks the tie via Tier 3 (`joinedAt ASC` -> `alice` joined first!), and broadcasts `MATCH_COMPLETED`!
-    - Both browsers immediately display the **2-column `1st` (Crown) & `2nd` (Medal) podium**, color-themed cards, accuracy-toned scores (`200`), and full `review[]` breakdown with answers and explanations!
+| Event Timestamp | Scenario | Backend Resolution (`BattleService`) | Frontend Reconciliation (`BattleRoomPage.tsx`) |
+| --- | --- | --- | --- |
+| **`00:18`** | `Host` (`P1`) closes laptop without clicking Leave | `handleWebSocketDisconnected` removes `P1` active session -> broadcasts `PARTICIPANT_DISCONNECTED` -> starts `30s` grace future on `battle-scheduler` | `P2`, `P3`, `P4` see disconnected amber pill + toast beside `P1` |
+| **`00:32`** | `P2` finishes all 5 questions early (`totalTimeMs = 17s`) | `P2` marked `finished`; room remains `IN_PROGRESS` awaiting `P3`, `P4`, and `P1`'s grace window | `P2` displays live standings rail watching `P3` and `P4` progress bars |
+| **`00:48`** | `30s` expires with `P1` still offline | `handleDisconnectGraceExpired` forfeits `P1`, transfers host badge to `P2` (`HOST_TRANSFERRED`), emits `PARTICIPANT_LEFT` | Host crown moves immediately to `P2` |
+| **`01:00` (`endsAt`)** | `P3` stalls on Q4 when match clock expires | `battle-scheduler` triggers `completeMatchByTimeout` (`L718–742`), finalizes standings (`P2` rank 1, remaining ordered by score/time), broadcasts `MATCH_COMPLETED` | Even if `P3` missed the WS push due to brief Wi-Fi jitter, at **`-800ms`** (`L362–381`) `P3`'s client executes `loadRoom()` over REST and snaps cleanly into `COMPLETED` review |
 
 ---
 
-## Part 5 — Worked Example #2: 4-Player Battle (Conditional 1st/2nd/3rd/4th + Stuck Player Finalized by Continuous Clock)
+## 8. Live Testing Disconnects & Automated Battle Verification
 
-Setup: **Host `alice`** creates room **`K7M2P9`** (`OOPS`, `2 questions`, **`30s` whole-battle timer**, `maxPlayers = 4`). **`bob`**, **`charlie`**, and **`dave`** join.
+### How to Test Real Reconnect & `30s` Grace Using Chrome DevTools
 
-### Phase 1 — Getting Ready in Lobby
-1. Each `join` saves a `BattleParticipant` row and broadcasts `PLAYER_JOINED`.
-2. In `BattleRoomPage`, `allReady = leaderboard.length >= 2 && leaderboard.every((p) => p.host || p.ready)` (`Start` activates only once `bob`, `charlie`, and `dave` are all Ready).
-3. `alice` sends `/app/room/K7M2P9/start` -> server locks `lockFor("K7M2P9")`, saves 2 `OOPS` `BattleQuestion`s, sets `matchDeadline = t0 + 30s`, broadcasts `MATCH_STARTED`, and starts the single non-stop 30s clock.
+Quiz Royale intentionally avoids any artificial disconnect-simulation UI button in `BattleRoomPage.tsx` — instead [`useBattleSocket.ts`](../frontend/src/services/useBattleSocket.ts#L58-L87) listens directly to real browser `navigator.onLine` / `'offline'` events and `1500ms` socket reconnect delays.
 
-### Phase 2 — Players Progress at Their Own Pace (`t = 0.0s` to `30.0s`)
+1. Start the backend (`./gradlew bootRun`) and frontend (`npm run dev`), then log in as **Player A** (Normal Chrome Window) and **Player B** (Incognito Window).
+2. Create a room (`2+` questions, `90s`), have both players join and toggle Ready, and start the match.
+3. On **Player A's** Chrome window, press `F12` -> **Network** tab -> change throttling dropdown from `No throttling` to **`Offline`**.
+   - **Immediate effect:** `useBattleSocket` detects `window` `'offline'`, switches `wsStatus` -> `reconnecting`, and displays the reconnect banner in `BattleRoomPage`.
+   - **Observe on Player B's window:** Player A transitions cleanly to disconnected status (`PARTICIPANT_DISCONNECTED`), and the `30s` grace clock starts server-side.
+4. **Test A — Reconnect Inside `30s`:** Switch Player A's DevTools Network dropdown back to `No throttling` after `5–10` seconds. STOMP automatically reconnects every `2500ms`, triggers `wsStatus === 'connected'` -> automatic REST `loadRoom()` catch-up (`L353–360`), and broadcasts `PARTICIPANT_RECONNECTED`.
+5. **Test B — Grace Expiry Past `30s`:** Keep Player A **`Offline`** for `> 30` seconds. Observe `battle-scheduler` executing `handleDisconnectGraceExpired`, promoting Player B to host if Player A was host, and letting Player B complete the match cleanly.
+6. **STOMP Foundation Diagnostic (`/socket-test`):** Navigate to `/socket-test` ([`SocketTestPage.tsx`](../frontend/src/pages/SocketTestPage.tsx#L1-L146)) whenever you want to verify public `/topic/pong` and private `/user/queue/reply` authentication frames in isolation.
 
-| Clock | Who | Action | Server Action & Effect |
-|---|---|---|---|
-| `t = 2.4s` | `bob` | Picks Q1 `B` (Right) -> clicks **`Next`** -> picks Q2 `D` (Right) at `t = 10.4s` -> clicks **`Finish Battle`** | Internal `score = 200` (`totalResponseTimeMs = 10,400 ms`), `finished = true`. Sees waiting screen; `PROGRESS_UPDATED` shows `bob` `2/2` (`score: 0` masked!). |
-| `t = 3.6s` | `charlie` | Picks Q1 `A` (Wrong), tries duplicate script `B` for Q1 | `+0` internal pts, `3,600 ms` elapsed. Duplicate rejected privately (`"Duplicate submission..."`). **Never clicks `Next`** — stays stuck reading Q1! |
-| `t = 5.2s` | `alice` | Picks Q1 `B` (Right) -> clicks **`Next`** -> picks Q2 `D` (Right) at `t = 11.2s` -> clicks **`Finish Battle`** | Internal `score = 200` (`totalResponseTimeMs = 11,200 ms`), `finished = true`. |
-| `t = 7.2s` | `dave` | Picks Q1 `B` (Right) -> clicks **`Next`** to Q2 -> closes Chrome tab at `t = 14.2s` | Internal `score = 100` (`7,200 ms`), `connected = false` (`30s` grace timer). |
-| **`t = 30.0s`** | **Server** | **`matchDeadline` expires (`completeMatchByTimeout`)!** | **Even though `charlie` stayed stuck on Q1**, continuous clock hits `0`, locks all scores, ranks `1..4`, sets `COMPLETED`, and sends `MATCH_COMPLETED`! |
-
-### Phase 3 — Final Podium (`> 2` Players: Top-3 Cards + `4th` Row, Rank Icons ONLY on `1st–3rd`)
-
-Because this room had **`4` players (`> 2`)**, `BattleRoomPage` renders the **3-card podium (`1st`, `2nd`, `3rd`)** plus the full **`1st`, `2nd`, `3rd`, `4th`** standings table — and places rank icons **only on ranks `1`, `2`, and `3`**:
-
-| Rank | Icon | Player | Score | Correct | Answered | Total Time | Why |
-|---|---|---|---|---|---|---|---|
-| **`#1`** | **Crown** | **`bob`** | `200` | `2/2` | `2/2` | `10,400 ms` | Tied `200` with `alice`, wins Tier 2 tie-breaker (`10.4s < 11.2s`) |
-| **`#2`** | **Medal** | **`alice`** | `200` | `2/2` | `2/2` | `11,200 ms` | Runner-up |
-| **`#3`** | **Award** | **`dave`** | `100` | `1/2` | `1/2` | `7,200 ms` | Answered Q1 right before dropping |
-| **`#4`** | *(no icon)* | **`charlie`** | `0` | `0/2` | `1/2` | `3,600 ms` | Stuck on Q1 when 30s battle timer ended — score finalized cleanly |
-
-Later at `t = 44.2s`, `dave`'s `30s` grace timer wakes up, sees the room is already `COMPLETED`, and exits without touching the finished scores. Every player also receives full `review[]` cards showing all 2 questions, correct answers, and explanations!
-
----
-
-## Testing Real-Time Features on Your Own Laptop
-
-1. **Test basic `/ws` connection:** Sign in, visit `/socket-test` (`SocketTestPage`), confirm green `STOMP Connected`, and test Broadcast (`/app/ping`) + Private (`/app/ping/private`).
-2. **Test 2-player & 4-player battles alone:** Open regular Chrome (`alice`) alongside Chrome Incognito / Edge / Firefox windows (`bob`, `charlie`, `dave`) — each browser window keeps its own `localStorage['qr_jwt_token']` so you can play against yourself in real time!
-3. **Test mid-match disconnect & recovery:** Start a 2-player game, click **Test Drop & Reconnect** (`simulateDrop()`), watch the amber 30s warning appear in the other player's browser, and watch `@stomp/stompjs` reconnect and restore your question within ~2.5s.
+### Automated Integration & Concurrency Test Suites
+- **[`BattleServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/battle/BattleServiceTest.java#L1-L471) (`13` unit tests):** Verifies tie-breaking leaderboard comparator, join/ready constraints, disconnect grace expiry, multi-tab active session preservation, host promotion, logout cleanup, and stale room deletion.
+- **[`BattleIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/BattleIntegrationTest.java#L1-L686) (`5` full Spring Boot + Tomcat STOMP integration tests):** Boots real HTTP + WebSocket STOMP clients against a live server port and asserts end-to-end room events, private user acks, concurrent submissions, and timeout completion.
+- **[`WebSocketFoundationIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/WebSocketFoundationIntegrationTest.java#L1-L154) (`2` integration tests):** Confirms JWT rejection on unauthenticated STOMP `CONNECT` and live `/app/ping` + `/app/ping/private` echoes.

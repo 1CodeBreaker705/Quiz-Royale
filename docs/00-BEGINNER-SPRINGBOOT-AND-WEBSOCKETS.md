@@ -1,96 +1,98 @@
 # 00 — Complete Beginner's Guide to Java 25, Spring Boot, SQL & WebSockets (Through Quiz Royale)
 
-> **Who is this guide for?** Anyone reading this codebase who wants to understand **every single part** as if they wrote it themselves. Every Java keyword, Spring Boot feature, database rule, and real-time WebSocket message is explained in **simple, everyday language** using real code and real data examples from **Quiz Royale** — no dense textbook terms and no silly analogies.
+> **Who is this guide for?** Someone seeing **Spring Boot**, **JPA/SQL**, **JWT security**, or **WebSockets + STOMP** for the very first time. Every single concept is built from ground zero using **plain technical explanations**, **real line-by-line code from Quiz Royale**, **concrete JSON/byte/SQL examples**, **Mermaid diagrams**, and **Why We Used X vs. Why Not Alternatives** tables — with zero analogies anywhere.
 
 ---
 
 ## Table of Contents
-1. [How the Two Programs Talk to Each Other (Local Dev, Docker & Cloud)](#1-how-the-two-programs-talk-to-each-other-local-dev-docker--cloud)
-2. [How Packages & Commands Work (`npm` vs `Gradle`) + What Every Backend Tool Does](#2-how-packages--commands-work-npm-vs-gradle--what-every-backend-tool-does)
-3. [Java 25 Basics Made Easy (`record`, Boxed Types, `enum`, `Optional`, Locks)](#3-java-25-basics-made-easy-record-boxed-types-enum-optional-locks)
-4. [How Spring Boot Starts & Connects Files Together (`@Service`, `@Transactional`, Annotations)](#4-how-spring-boot-starts--connects-files-together-service-transactional-annotations)
-5. [How Data Is Saved in SQL & Sent Safely to the Browser (Entities, DTOs, Snapshot Pattern)](#5-how-data-is-saved-in-sql--sent-safely-to-the-browser-entities-dtos-snapshot-pattern)
-6. [How Logins, Tokens (`JWT`), Permissions & Browser Security (`CORS`) Work](#6-how-logins-tokens-jwt-permissions--browser-security-cors-work)
-7. [How Live Multiplayer (`WebSockets` + `STOMP`) Works Step by Step](#7-how-live-multiplayer-websockets--stomp-works-step-by-step)
-8. [Full Story From Button Click to Database (Startup → Login → Practice → Battle)](#8-full-story-from-button-click-to-database-startup--login--practice--battle)
-9. [Study Roadmap for Docs 01–06](#9-study-roadmap-for-docs-0106)
+
+1. [The Big Picture: Two Separate Programs Talking Over a Network](#1-the-big-picture-two-separate-programs-talking-over-a-network)
+2. [Build Tools (`Gradle` vs `npm`), Dependencies & Stack Decisions](#2-build-tools-gradle-vs-npm-dependencies--stack-decisions)
+3. [Java 25 Language Features Used Throughout Quiz Royale](#3-java-25-language-features-used-throughout-quiz-royale)
+4. [Concurrency Primitives: Threads, Pools, Daemon Threads, Locks & `volatile`](#4-concurrency-primitives-threads-pools-daemon-threads-locks--volatile)
+5. [Spring Boot From Zero: IoC Container, Beans, Constructor Injection & Transactions](#5-spring-boot-from-zero-ioc-container-beans-constructor-injection--transactions)
+6. [How Databases, Entities, DTOs & the Snapshot Pattern Work](#6-how-databases-entities-dtos--the-snapshot-pattern-work)
+7. [Authentication & Security From Zero: BCrypt Passwords, Stateless JWT & CORS](#7-authentication--security-from-zero-bcrypt-passwords-stateless-jwt--cors)
+8. [WebSockets & STOMP From Byte Zero (First Principles to Live Code)](#8-websockets--stomp-from-byte-zero-first-principles-to-live-code)
+9. [Complete Timeline From App Start to Live Multiplayer Battle End](#9-complete-timeline-from-app-start-to-live-multiplayer-battle-end)
+10. [Complete Spring Boot & Java Annotation Cheat Sheet + Roadmap](#10-complete-spring-boot--java-annotation-cheat-sheet--roadmap)
 
 ---
 
-## 1. How the Two Programs Talk to Each Other (Local Dev, Docker & Cloud)
+## 1. The Big Picture: Two Separate Programs Talking Over a Network
 
-Quiz Royale is actually **two separate apps** running side by side:
+Quiz Royale is **two independent applications** that communicate strictly over network protocols (`HTTP/JSON` and `WebSocket/STOMP`):
 
-| App | Folder & Tools Used | What It Is Responsible For | What It Cannot Do |
-|---|---|---|---|
-| **Frontend** | `frontend/` — React `19.1.0`, TypeScript `5.8.3`, Vite `6.3.5`, Tailwind CSS v4 (`4.3.5`), `@stomp/stompjs` `7.1.1` | Shows the web pages (`/auth`, `/`, `/practice`, `/battle/:roomCode`, `/socket-test`, `/admin`), stores your login token in the browser, sends requests/messages, and draws the countdown clock every `250ms` | **Display only:** cannot open the database directly, cannot decide points, and never receives the right answer (`correctOption`) until you submit or time runs out |
-| **Backend** | `backend/` — Java `25`, Spring Boot `4.2.0`, built-in Tomcat web server (`8080`), H2 (dev) / PostgreSQL `16` (prod), `jjwt 0.12.6` | Checks passwords, creates & verifies login tokens (`JWT`), reads/saves database tables, tracks the official clock (`Instant.now()`), enforces the continuous battle deadline, awards points (`+100` per correct battle answer, revealed at match end), and prevents players from colliding in rooms | **Full control:** every rule, timer, and score is checked and saved here |
-
-### How Browser Requests Reach Port `8080` in Different Setups
-
-| Setup | Address You Open in Chrome | How Requests Reach Backend Port `8080` | Does Browser Cross-Domain Security (`CORS`) Apply? |
-|---|---|---|---|
-| **1. On Your Laptop (Dev)** | `http://localhost:5173` | [vite.config.ts](../frontend/vite.config.ts) automatically forwards `/api` to `http://localhost:8080` and `/ws` (`ws: true`) to `ws://localhost:8080` | Browser thinks everything comes from port `5173`, so Chrome stays happy with zero extra config |
-| **2. Local Backend Docker Container** | `http://localhost:5173` (Vite) | Run [backend/Dockerfile](../backend/Dockerfile) locally with `--env-file backend/.env` on `8080` pointing to Cloud/local PostgreSQL; Vite (`npm run dev`) forwards `/api` and `/ws` to `8080` *(no Docker Compose is needed or used)* | Browser talks to Vite on `5173` (or `:5173` origin in `CORS_ALLOWED_ORIGINS`) |
-| **3. Hosted Online (e.g. Vercel + Render)** | `https://<app>.vercel.app` | [api.ts](../frontend/src/services/api.ts) reads `VITE_API_BASE_URL`, and [useBattleSocket.ts](../frontend/src/services/useBattleSocket.ts) builds `wss://<backend>/ws` | **Yes — Different websites:** Before allowing `POST` or `GET`, Chrome sends an `OPTIONS` check asking the backend if that frontend URL is allowed. Backend `CORS_ALLOWED_ORIGINS` must list `https://<app>.vercel.app` |
-
----
-
-## 2. How Packages & Commands Work (`npm` vs `Gradle`) + What Every Backend Tool Does
-
-Java uses **Gradle** in the exact same way JavaScript projects use **npm**:
-
-| Frontend (`npm` / `vite`) | Backend (`Gradle`) | What It Does in Plain Words |
-|---|---|---|
-| `npm` + [package.json](../frontend/package.json) | [gradlew.bat](../backend/gradlew.bat) + [build.gradle](../backend/build.gradle) | Lists all third-party libraries and runs dev, test, and build commands |
-| `package-lock.json` | [gradle-wrapper.properties](../backend/gradle/wrapper/gradle-wrapper.properties) | Pins Gradle version `9.9.2`. Running `.\gradlew.bat` downloads Gradle automatically if you don't have it |
-| `"name"` in `package.json` | [settings.gradle](../backend/settings.gradle) | Sets the project name: `rootProject.name = 'quiz-royale'` |
-| `npm run dev` | `.\gradlew.bat bootRun` | Starts your local server (React on `5173` vs Java on `8080`) |
-| `npm run build` (`tsc -b && vite build`) | `./gradlew bootJar -x test` | Packs code for production (`dist/` folder vs a single runnable `*-SNAPSHOT.jar` file) |
-| `npm test` | `.\gradlew.bat clean test` | Runs all `87` automated backend tests across `16` test files |
-
-### What Every Line in [backend/build.gradle](../backend/build.gradle) (`Lines 1–45`) Installs
-- **Lines `1–5` (`plugins`):** Adds Spring Boot commands (`bootRun`, `bootJar`) and automatically keeps library versions matching so packages don't conflict.
-- **Lines `10–14` (`java.toolchain`):** Tells Gradle to compile using **Java `25`**.
-- **Lines `21–25` (Spring Boot Feature Packs / "Starters"):**
-  - `spring-boot-starter-data-jpa` → Gives us SQL table saving & searching without writing manual connection code.
-  - `spring-boot-starter-security` → Adds password scrambling (`BCrypt`), permission rules (`ADMIN` vs `PLAYER`), and request checks.
-  - `spring-boot-starter-validation` → Checks incoming data rules (like `@NotBlank`, `@Email`, `@Min`, `@Max`) automatically.
-  - `spring-boot-starter-webmvc` → Starts the web server (Tomcat), lets us create URL routes (`@RestController`), turns Java objects into JSON and back, and accepts file uploads (`.csv`).
-  - `spring-boot-starter-websocket` → Turns on `/ws` live connections so the server can push room updates instantly to all players.
-- **Extra Lines (`26–40`):**
-  - `developmentOnly 'spring-boot-devtools'` (`Line 26`): auto-restarts the backend locally when you save a Java file; automatically excluded from production builds.
-  - `runtimeOnly 'com.h2database:h2'` & `'org.postgresql:postgresql'` (`Lines 27, 35`): attaches both database engines (`H2` in memory locally, `PostgreSQL` in production) while our Java code uses generic JPA methods that work on both.
-  - `io.jsonwebtoken:jjwt-*` (`0.12.6`, `Lines 38–40`): the library that creates and checks `JWT` login tokens inside `JwtService`.
-
-### Plain Explanation of Every Backend Tool Name You Will See
-- **Embedded Tomcat:** A built-in web server bundled right inside Spring Boot. Running `java -jar app.jar` immediately opens port `8080` for HTTP and WebSocket traffic — no separate Nginx/Apache install needed locally.
-- **H2 vs. PostgreSQL:** Both store tables and run SQL queries. **H2** stores data in your computer's RAM (`jdbc:h2:mem:quiz_royale;DB_CLOSE_DELAY=-1`) so local dev starts in seconds with zero installs — `;DB_CLOSE_DELAY=-1` stops H2 from deleting tables if no request is active for a moment. **PostgreSQL** saves tables safely to disk so production data survives restarts.
-- **HikariCP:** A manager that keeps a small group of open database connections ready. When a request needs to read or save data, it borrows an open connection for a few milliseconds instead of wasting time opening a brand-new database login every time.
-- **Hibernate ORM & Spring Data JPA:** Writing raw SQL strings for every insert and edit gets repetitive fast. **JPA** gives us simple `@Entity` annotations on Java classes, and **Hibernate** automatically writes the matching `CREATE TABLE`, `SELECT`, `INSERT`, and `UPDATE` SQL queries behind the scenes.
-- **Jackson (`tools.jackson.databind.ObjectMapper`):** Spring Boot `4.2.0` uses Jackson 3 (notice `tools.jackson...`, instead of older `com.fasterxml.jackson...`). Jackson automatically turns Java objects into JSON text (to send to React) and turns incoming JSON text back into Java objects.
-- **BCrypt (`BCryptPasswordEncoder`):** Scrambles passwords one-way with random salt data before saving them to SQL. Even an admin looking at the `users` table cannot read anyone's password.
-
----
-
-## 3. Java 25 Basics Made Easy (`record`, Boxed Types, `enum`, `Optional`, Locks)
-
-If you haven't worked much with modern Java, six short Java features cover almost everything inside `backend/`.
-
-### 3.1 Java `record` Types (Used for All 26 Request/Response Shapes)
-In TypeScript you write an `interface` to describe what JSON looks like:
-```ts
-// frontend/src/types/api.ts
-export interface UserResponse {
-  id: number; username: string; email: string; role: 'PLAYER' | 'ADMIN'; createdAt: string;
-}
+```mermaid
+flowchart LR
+    U["Browser (React 19 + TS)"] -->|"1. HTTP/REST JSON (GET/POST/PUT/DELETE)"| T["Embedded Tomcat (:8080 HTTP Worker Pool)"]
+    U -->|"2. WebSocket /ws + STOMP Frames"| NIO["Tomcat NIO Poller -> STOMP SimpleBroker"]
+    T --> SVC["Java @Service Layer (Business Rules & Locks)"]
+    NIO --> CTRL["STOMP @Controller (@MessageMapping)"]
+    CTRL --> SVC
+    SVC -->|"JDBC SQL Queries (HikariCP Pool)"| DB["H2 RAM DB (Dev) / PostgreSQL (Prod)"]
 ```
-In older Java, creating one data class like that took 60 lines of private variables, constructors, and `getX()` / `setX()` functions.
 
-A **Java `record`** creates a clean, read-only data container in a few lines. Quiz Royale uses **`26` top-level `record` files** inside `dto/` to receive requests and send answers:
+| Program | Language & Framework | Runs Where | Responsibilities | Strict Security Boundary |
+|---|---|---|---|---|
+| **Frontend** (`frontend/`) | TypeScript `5.8.3`, React `19.1.0`, Vite `6.3.5`, Tailwind CSS `v4`, `@stomp/stompjs` `7.1.1` | Inside the user's web browser (Chrome/Firefox/Safari) | Renders UI routes (`/auth`, `/`, `/practice`, `/battle/:roomCode`, `/socket-test`, `/admin`), stores JWT in `localStorage`, tracks current-tab `seenQuestionIds` in `sessionStorage`, sends REST + STOMP messages, renders visual `250ms` countdowns & `3 -> 2 -> 1` launch screen | **Untrusted display client:** cannot talk directly to SQL, cannot award points, and never sees `correctOption` or `explanation` until backend marks the session/room `COMPLETED` |
+| **Backend** (`backend/`) | Java `25`, Spring Boot `4.2.0`, Embedded Tomcat, Spring Security + `jjwt 0.12.6`, Spring Data JPA + Hibernate, Spring WebSocket + STOMP | Always-on server JVM (`localhost:8080` or Docker container) | Hashes passwords (`BCrypt`), issues/verifies `24h` HMAC JWTs, runs SQL via HikariCP, enforces server clocks (`Instant.now()`), computes Practice (`+1`) and Battle (`+100`) scores, tracks active tab IDs, coordinates concurrent room edits via locks | **Authoritative source of truth:** validates every permission, deadline, and score on the server before updating the DB or publishing events |
+
+### How Requests Travel Between Browser and Backend in All 3 Environments
+
+| Environment | Browser Address | How `/api/*` and `/ws` Reach Port `8080` | Does Browser `CORS` Apply? |
+|---|---|---|---|
+| **1. Local Development** | `http://localhost:5173` | Vite's dev proxy in [vite.config.ts](../frontend/vite.config.ts#L9-L18) intercepts `/api` -> `http://localhost:8080` and `/ws` (`ws: true`) -> `ws://localhost:8080` | **No** — to Chrome, every URL shares the `http://localhost:5173` origin |
+| **2. Local Docker Backend** | `http://localhost:5173` (Vite) | Backend runs in [backend/Dockerfile](../backend/Dockerfile) on `8080` (`--env-file backend/.env`), and Vite dev server proxies `/api` + `/ws` to `8080` | Same `5173` proxy origin (or if accessed cross-port, `CORS_ALLOWED_ORIGINS` covers it) |
+| **3. Production Cloud** | `https://<app>.vercel.app` | Browser downloads static JS from Vercel (`VITE_API_BASE_URL` baked at build time in [api.ts](../frontend/src/services/api.ts#L21)) and opens direct `https://` REST and `wss://` WebSocket connections ([useBattleSocket.ts](../frontend/src/services/useBattleSocket.ts#L16-L31)) | **Yes — Different origins:** Chrome sends an automatic `OPTIONS` preflight check before `POST`/`PUT`/`DELETE`/JSON calls; backend `CORS_ALLOWED_ORIGINS` must list your exact `https://<app>.vercel.app` origin |
+
+---
+
+## 2. Build Tools (`Gradle` vs `npm`), Dependencies & Stack Decisions
+
+If you know JavaScript/Node (`npm` + `package.json`), **Gradle** is Java's exact counterpart:
+
+| Concept | Frontend (`npm`) | Backend (`Gradle`) | Exact Quiz Royale File |
+|---|---|---|---|
+| Package manifest | `package.json` | `build.gradle` (`45` lines) | [backend/build.gradle](../backend/build.gradle#L1-L45) |
+| Version lockfile / wrapper | `package-lock.json` | `gradle-wrapper.properties` + `gradlew` / `gradlew.bat` | [gradle-wrapper.properties](../backend/gradle/wrapper/gradle-wrapper.properties) |
+| Run locally | `npm.cmd run dev` | `.\gradlew.bat bootRun` | Runs Tomcat + Spring Boot on `:8080` |
+| Run test suite | *(none configured in pkg)* | `.\gradlew.bat clean test` | Executes all **`91` JUnit tests across `16` suites** |
+| Production build | `npm.cmd run build` (`dist/`) | `./gradlew bootJar -x test` (`*-SNAPSHOT.jar`) | Packaged inside [backend/Dockerfile](../backend/Dockerfile#L13) |
+
+### Line-by-Line Inside [backend/build.gradle](../backend/build.gradle#L1-L45)
+
+1. **`Lines 1–5` (`plugins`):** Activates Java compilation, Spring Boot `4.2.0` (`bootRun`, `bootJar`), and `io.spring.dependency-management` (`1.1.7` auto-aligns compatible library versions so JPA, Security, Jackson, and WebSockets never mismatch).
+2. **`Lines 10–14` (`java.toolchain`):** Pins **Java `25`** compilation and bytecode target across Windows laptops, macOS, and Linux Docker builders.
+3. **`Lines 21–25` (Spring Boot Starters):** Bundles curated dependencies:
+   - `spring-boot-starter-data-jpa` -> Hibernate ORM, JPA API, HikariCP connection pool
+   - `spring-boot-starter-security` -> Filter chain, BCrypt encoder, role authorization
+   - `spring-boot-starter-validation` -> Hibernate Validator (`@NotBlank`, `@Email`, `@Min`, `@Max`, `@Pattern`)
+   - `spring-boot-starter-webmvc` -> Embedded Tomcat HTTP server, `@RestController`, Jackson 3 JSON serializer, multipart uploads
+   - `spring-boot-starter-websocket` -> Server `/ws` upgrade handler, STOMP parser, `SimpleBroker`
+4. **`Lines 26, 27, 35, 38–40`:** `devtools` (dev auto-reload, excluded from production JARs automatically), `postgresql` & `h2` (`runtimeOnly` so application logic never imports vendor driver internals directly), and `jjwt 0.12.6` (`api`, `impl`, `jackson`) for JWT cryptography.
+
+### Why This Tech Stack? (Why Used vs. Why Not Alternatives)
+
+| Choice Used | Why We Used It in Quiz Royale | Why Not the Alternative |
+|---|---|---|
+| **Gradle Wrapper (`9.9.2`)** | Concise Groovy DSL (`45` lines vs verbose XML) and `gradlew` downloads the pinned Gradle binary automatically even if a machine only has a JDK installed | **Apache Maven (`pom.xml`):** More verbose XML configuration; requires global `mvn` installation unless an extra Maven Wrapper is committed |
+| **Spring WebMVC (Tomcat)** | Integrates cleanly with blocking JDBC/Hibernate/JPA (`@Transactional`, `ThreadLocal` `SecurityContextHolder`, HikariCP) with mature STOMP WebSocket support | **Spring WebFlux (Netty Reactive):** Requires R2DBC reactive drivers instead of standard JPA/Hibernate and complicates transaction/security debugging for small-to-medium apps without millions of concurrent streams |
+| **H2 (Dev) + PostgreSQL (Prod)** | Same JPA code runs in-memory locally (`create-drop` -> `0` DB installation steps) and cleanly on disk in PostgreSQL (`sslmode=require`) online | **Running Docker Compose Postgres locally:** Forces every local developer to boot extra database containers and volumes just to tweak Java endpoints or run JUnit tests |
+| **React + TypeScript + Vite SPA** | Instant Vite HMR locally, strict compile-time DTO type guarantees (`types/api.ts`), and builds purely static JS/CSS/HTML (`dist/`) runnable on global CDN edges | **Next.js SSR / Server Actions:** Quiz Royale is an authenticated dashboard + real-time WebSocket game requiring no public SEO HTML pre-rendering; SSR would add an unnecessary Node server tier |
+
+---
+
+## 3. Java 25 Language Features Used Throughout Quiz Royale
+
+Even if you know JavaScript/TypeScript or Python, six modern Java constructs explain nearly every line of Java inside `backend/`:
+
+### 3.1 Java `record` Contracts (All 27 Files in `dto/`)
+
+In older Java, representing one JSON response took ~60 lines of boilerplate getters, constructors, `equals`, and `hashCode`. A **`record`** creates a compact **immutable** data carrier:
 
 ```java
-// Actual file: backend/.../dto/user/UserResponse.java
+// backend/src/main/java/com/quizroyale/quiz_royale/dto/user/UserResponse.java (Lines 7-23)
 public record UserResponse(
         Long id,
         String username,
@@ -98,7 +100,6 @@ public record UserResponse(
         String role,
         LocalDateTime createdAt
 ) {
-    // Helper function that converts a User database row into safe JSON data
     public static UserResponse from(User user) {
         return new UserResponse(
                 user.getId(),
@@ -111,60 +112,38 @@ public record UserResponse(
 }
 ```
 
-**What Java gives you automatically when you write `public record UserResponse(...)`:**
-1. **Read-only fields:** Once created, none of the fields can be changed (`no set...() methods`).
-2. **Constructor:** `new UserResponse(id, username, email, role, createdAt)`.
-3. **Reader functions named after each field (no `get` prefix!):** Call `user.username()`, **not** `user.getUsername()`.
-   *(By contrast, SQL `@Entity` classes like `User` and `BattleRoom` are normal classes with `getUsername()` / `setUsername(...)` because Hibernate updates fields when rows change.)*
-4. **Automatic `equals()`, `toString()`, and JSON conversion** via Jackson (`@RestController` reads incoming JSON into `LoginRequest` and writes returned `UserResponse` back out as JSON automatically).
+**What Java generates automatically for a `record`:**
+1. **`private final` fields:** Cannot be reassigned after construction (prevents accidental mutation bugs between service and JSON output).
+2. **Canonical constructor:** Takes all listed components in order.
+3. **Accessor methods without `get`:** Call `response.username()`, **not** `response.getUsername()`.
+4. **Compact validation / default-filling constructor block:** Look at [CreateRoomRequest.java](../backend/src/main/java/com/quizroyale/quiz_royale/dto/battle/CreateRoomRequest.java#L24-L34):
+   ```java
+   public CreateRoomRequest {
+       if (questionCount == null) questionCount = 10;
+       if (durationSeconds == null) durationSeconds = 180;
+       if (maxPlayers == null) maxPlayers = 8;
+   }
+   ```
+   A compact constructor runs right before assigning fields so omitted JSON values cleanly receive safe defaults (`10Q`, `180s`, `8` players).
 
-#### Filling Missing Default Values Inside a `record`
-If the frontend leaves out an optional number like `questionCount`, a `record` can fill defaults in a short constructor block before locking the fields:
+**Why `record` DTOs vs. Lombok `@Data` vs. Returning `@Entity` Classes?**
+- **Why not Lombok `@Data`?** Java 25 has native `record` syntax built straight into the compiler — zero annotation-processor plugins needed and guaranteed immutability (`@Data` generates public setters, breaking immutability and creating infinite recursion in bidirectional `@OneToMany` entities!).
+- **Why not return JPA `@Entity` classes directly?** `User` carries a secret `password` hash, `BattleQuestion` carries `correctOption` & `explanation`, and lazy collections crash with `LazyInitializationException` once `open-in-view=false` closes the DB connection after the service returns. DTO `record`s copy strictly safe fields synchronously inside the transaction.
 
-```java
-// Actual code: backend/.../dto/battle/CreateRoomRequest.java
-public record CreateRoomRequest(
-        Category category,
-        Difficulty difficulty,
-        @Min(value = 1, message = "Question count must be at least 1")
-        @Max(value = 50, message = "Question count cannot exceed 50")
-        Integer questionCount,
-        @Min(value = 5, message = "Battle time limit must be at least 5 seconds")
-        @Max(value = 1800, message = "Battle time limit cannot exceed 30 minutes (1800 seconds)")
-        Integer durationSeconds,
-        @Min(value = 2, message = "Max players must be at least 2")
-        @Max(value = 8, message = "Max players cannot exceed 8")
-        Integer maxPlayers
-) {
-    public CreateRoomRequest { // Runs automatically right before saving the fields
-        if (questionCount == null) questionCount = 10;
-        if (durationSeconds == null) durationSeconds = 180;
-        if (maxPlayers == null) maxPlayers = 8;
-    }
-}
-```
+### 3.2 Primitive (`int`, `long`, `boolean`) vs. Reference Types (`Integer`, `Long`, `Boolean`)
 
-#### Extra Constructors & Helper Types Inside Records
-Records can also define secondary constructors or tiny helper types right inside `{ ... }`:
-- [AuthResponse.java](../backend/src/main/java/com/quizroyale/quiz_royale/dto/user/AuthResponse.java): secondary constructor `AuthResponse(String token, UserResponse user)` fills `"Bearer"` automatically by calling `this(token, "Bearer", user);`.
-- [CategoryStatsResponse.java](../backend/src/main/java/com/quizroyale/quiz_royale/dto/practice/CategoryStatsResponse.java): computes `accuracyPercentage` rounded to `0.1%`: `(answeredCount > 0) ? Math.round((correctCount * 1000.0) / answeredCount) / 10.0 : 0.0`.
-- [CsvImportResponse.java](../backend/src/main/java/com/quizroyale/quiz_royale/dto/question/CsvImportResponse.java): defines a small nested `record RowIssue(int rowNumber, String detail) {}` to list bad CSV rows.
-- [BattleRoomEvent.java](../backend/src/main/java/com/quizroyale/quiz_royale/dto/battle/BattleRoomEvent.java): defines a nested `enum EventType { PLAYER_JOINED, ..., ROOM_CANCELLED }`.
+- **Lowercase primitives (`int`, `long`, `boolean`)** always hold a value (`0` or `false` default) and can never be `null` (`score`, `questionNumber`, `answered`).
+- **Capitalized wrapper objects (`Integer`, `Long`, `Boolean`)** can hold `null`:
+  - Database IDs (`Long id`) are `null` before `INSERT` and populated by PostgreSQL/H2 `IDENTITY` generation.
+  - Optional inputs (`StartPracticeRequest.durationSeconds` is `null` in `UNTIMED` mode; `category` is `null` for Mixed).
+  - Spoiler masking: [PracticeQuestionView.java](../backend/src/main/java/com/quizroyale/quiz_royale/dto/practice/PracticeQuestionView.java#L18-L40) uses `String correctOption` and `Boolean correct` so active questions send `null` in JSON until `PracticeStatus.COMPLETED`.
 
-### 3.2 Simple Types (`int`, `long`, `boolean`) vs. Nullable Object Types (`Integer`, `Long`, `Boolean`)
-In Java, lowercase simple types (`int`, `long`, `boolean`) **always hold a value and can never be `null`**. Capitalized types (`Integer`, `Long`, `Boolean`) **can be `null`**:
+### 3.3 Type-Safe `enum` Values With Properties
 
-| When Quiz Royale Uses Each | Type | Why |
-|---|---|---|
-| Scores, counts, flags that always exist (`score`, `totalQuestions`, `answered`) | `int`, `long`, `boolean` | Faster, guaranteed not empty |
-| Database ID before saving (`Long id`), optional settings (`durationSeconds` in `UNTIMED` Practice, or `CreateRoomRequest.durationSeconds`) | `Long`, `Integer` | Must allow `null` (so `CreateRoomRequest` and `StartPracticeRequest` know when a field was left out) |
-| Fields hidden before completion (`PracticeQuestionView.correct`, `PracticeQuestionView.timedOut`, `PracticeQuestionView.correctOption`) | **`Boolean`** / **`String`** | Stay `null` while `IN_PROGRESS` and unlock only once the Practice session reaches `COMPLETED`! |
-
-### 3.3 Java `enum` Types With Extra Information
-An `enum` locks a value to a strict fixed list (so nobody can save `"PHYSICS"` or a typo into `category`). In Java, each enum choice can also carry helper text like a pretty display name:
+In SQL databases and JSON APIs, raw integer codes (`1 = Easy`) or free strings (`"C++"`, `"cpp"`, `"CPP"`) invite invalid values. Java enums lock inputs cleanly:
 
 ```java
-// From entities/question/Question.java
+// backend/.../entities/question/Question.java (Lines 131-151)
 public enum Category {
     DSA("DSA"),
     JAVA("Java"),
@@ -181,21 +160,14 @@ public enum Category {
     public String getDisplayName() { return displayName; }
 }
 ```
-Spring automatically turns `"category": "OPERATING_SYSTEMS"` in JSON into `Category.OPERATING_SYSTEMS` (or rejects unknown names with `400 Bad Request`), and `category.getDisplayName()` gives the UI `"Operating Systems"`.
+Notice how clean this is: API JSON uses stable enum keys (`"OPERATING_SYSTEMS"`), JPA persists `@Enumerated(EnumType.STRING)` text rather than ordinal integers (so inserting a new enum item never corrupts old DB rows), and `getDisplayName()` supplies `"Operating Systems"` for React labels.
 
-### 3.4 `Optional<T>`, Streams, Dates & Maps
-- **`Optional<T>` (forces you to handle missing database rows safely):** Database finders like `roomRepository.findByRoomCode(code)` return `Optional<BattleRoom>` instead of risking an unexpected `NullPointerException` crash:
-  ```java
-  // Throw 404 Not Found if room doesn't exist (BattleService.java):
-  return roomRepository.findByRoomCode(code)
-          .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Battle room not found: " + code));
+### 3.4 `Optional<T>`, Functional Streams, and Time Types (`Instant` vs `LocalDateTime`)
 
-  // Or safely turn missing user into null (SecurityConfig.java):
-  User user = userRepository.findByUsername(username).orElse(null);
-  ```
-- **Streams + Method References (`::`):** Work just like JS `.filter().map().sort()`:
+- **`Optional<T>`:** Forces explicit handling when a query finds zero rows (`roomRepository.findByRoomCode(code).orElseThrow(...)` -> `404 Not Found`; `userRepository.findByUsername(name).orElse(null)` -> clean null check).
+- **Java Streams & Method References (`::`):** Readable collection transforms:
   ```java
-  // BattleService.java: rank players by highest score -> fastest total time -> earliest join
+  // BattleService.java (Lines 1273-1280): 3-tier tie-breaker comparator
   return room.getParticipants().stream()
           .sorted(Comparator
                   .comparingInt(BattleParticipant::getScore).reversed()
@@ -203,76 +175,84 @@ Spring automatically turns `"category": "OPERATING_SYSTEMS"` in JSON into `Categ
                   .thenComparing(BattleParticipant::getJoinedAt))
           .toList();
   ```
-- **`Instant` vs `LocalDateTime`:**
-  - `Instant` stores exact world UTC time (`...Z`), used for countdown clocks (`sessionDeadline` in Practice, `matchDeadline` in Battle) so every browser computes `new Date(deadline).getTime() - Date.now()` accurately across timezones.
-  - `LocalDateTime` stores a local timestamp (`User.createdAt`, `Question.createdAt`).
-
-### 3.5 Why Java Needs Room Locks, Thread Pools & Daemon Threads (`synchronized`, `ConcurrentHashMap`, `setDaemon(true)`, `volatile`)
-A **thread** is a single running sequence of Java instructions. Here is how Quiz Royale's single backend JVM uses multiple thread pools concurrently:
-
-- **Tomcat HTTP worker thread pool (reused, not created/destroyed per request):** Spring WebMVC (`spring-boot-starter-webmvc`) keeps a **reusable pool** of worker threads (`10` minimum spare to `200` max by default in embedded Tomcat). When an HTTP request arrives, Tomcat assigns an idle pooled thread to run filters, controller logic, and blocking SQL (`HikariCP`), sends the response, and immediately **returns that same thread to the pool** so the OS never pays to spawn and destroy threads on every API call. One slow DB query for User A only keeps User A's worker thread busy, leaving the remaining pooled threads free for User B. *(Note: Choosing blocking thread-per-request HTTP handling is Spring WebMVC + JPA/JDBC's design, not a Java language limit — Java also supports non-blocking Netty event loops via Spring WebFlux and lightweight Java 25 Virtual Threads.)*
-- **Background countdown pool (`battle-scheduler`, `Executors.newScheduledThreadPool(4, ...)` at `BattleService` `Lines 78–82`):** HTTP request threads only run when reacting to an incoming HTTP call from a browser. During a multiplayer battle, if players sit idle on Question 1 when the continuous battle timer (`durationSeconds`, `30s–30m`) hits zero, or if Alice loses Wi-Fi and stays gone for `30` seconds, **the server must still act automatically with zero incoming requests**.
-  - **Why `4` threads does NOT mean max `4` battle rooms:** Scheduled deadlines (`activeRoomTimers` and `disconnectTimers`) wait inside the scheduler's in-memory delay queue (`ScheduledFuture`) holding **`0` active CPU threads** while counting down. One of the `4` reusable `"battle-scheduler"` threads wakes up **only when a timer actually expires** (`completeMatchByTimeout` or `30s` grace cleanup) and returns right afterward to handle the next due task. Having `4` threads prevents simultaneous match timeouts from queuing behind a single thread without adding wasted RAM or context-switching overhead on `0.5–1` vCPU containers.
-- **What a "daemon thread" (`thread.setDaemon(true)`) is and why `BattleService` uses it:** Java classifies every thread as either a **normal (user) thread** or a **daemon thread**. Java will **not** exit/stop completely while any normal user thread is still alive — whereas a **daemon thread** (`thread.setDaemon(true)`) is a background service thread that Java automatically stops when the main application shuts down. Marking the `4` `"battle-scheduler"` timer threads as daemon threads (together with `@PreDestroy shutdownScheduler()` at `Lines 113–116`) ensures that stopping the backend locally or restarting a Docker container never hangs waiting on idle countdown timers.
-
-Suppose Alice and Bob submit answers (or both click `Next` on their final question) at the exact same millisecond. Two Java threads enter `BattleService` side-by-side! Without locking:
-- Both threads could read the old participant state and neither would detect that all connected players finished.
-- Or two answer/score updates could overwrite each other.
-
-Quiz Royale prevents collisions using four safeguards:
-1. **`synchronized (lockFor(code))`:** Creates `256` simple lock objects (`lockStripes[Math.floorMod(code.hashCode(), 256)]`). Only one thread at a time can enter a locked block for room `K7M2P9`, while threads handling room `A4B7C2` usually map to a different slot and run without waiting!
-2. **`ConcurrentHashMap`:** A special thread-safe map (normal `HashMap` can corrupt data when two threads modify it simultaneously) storing active countdown timers (`activeRoomTimers`, `disconnectTimers`) and each user's open WebSocket tab IDs (`userActiveSessions`).
-3. **`volatile`:** Each CPU core keeps its own small fast memory cache; without `volatile`, Thread A could update a variable in its local CPU cache before Thread B sees the update. Marking `cachedSigningKey` as `volatile` in `JwtService` forces every thread to read/write the latest value straight from shared RAM.
-4. **Database `@UniqueConstraint`:** `battle_answers(battle_question_id, user_id)` enforces at the SQL database level itself that one user can never save two answers for the same question, even under simultaneous threads.
+- **`Instant` vs. `LocalDateTime`:** Countdown deadlines (`sessionDeadline`, `matchDeadline`) and match timestamps use UTC **`Instant`** (`"2026-12-01T10:00:30Z"`) so every browser calculates exact millisecond differences (`new Date(deadline).getTime() - Date.now()`) cleanly across user timezones. Local audit fields (`User.createdAt`) use `LocalDateTime`.
 
 ---
 
-## 4. How Spring Boot Starts & Connects Files Together (`@Service`, `@Transactional`, Annotations)
+## 4. Concurrency Primitives: Threads, Pools, Daemon Threads, Locks & `volatile`
 
-### 4.1 What Happens When [QuizRoyaleApplication.java](../backend/src/main/java/com/quizroyale/quiz_royale/QuizRoyaleApplication.java) Starts
+Understanding how multiple players execute code simultaneously prevents almost all backend concurrency confusion:
+
+### 4.1 Three Kinds of Execution Inside the Single Backend JVM Process
+
+1. **Tomcat HTTP Worker Thread Pool (`webmvc`):** Embedded Tomcat keeps a reusable pool of HTTP threads (default `10` idle minimum up to `200` maximum). When `POST /api/practice/5/next` arrives, Tomcat borrows one worker thread, executes `SecurityFilterChain -> PracticeController -> PracticeService -> SQL`, sends JSON back, and returns that same thread to the pool cleanly (`0` per-request thread spawn/teardown overhead).
+2. **Tomcat NIO Poller (`Selector`) + Pooled WebSocket Channel Threads:** Idle open `/ws` TCP sockets hold **`0` Java worker threads** while waiting. Tomcat's non-blocking NIO `Poller` uses OS kernel event notification (`epoll` on Linux, `IOCP` on Windows, `kqueue` on macOS) to watch thousands of silent open connections passively, waking up pooled STOMP inbound/outbound channel threads **only during the millisecond a STOMP frame actually arrives or goes out**.
+3. **Dedicated Background Timer Pool (`battle-scheduler`):** Defined in [BattleService.java Lines 84–88](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L84-L88):
+   ```java
+   private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(4, r -> {
+       Thread thread = new Thread(r, "battle-scheduler");
+       thread.setDaemon(true);
+       return thread;
+   });
+   ```
+   - **Why `battle-scheduler` exists:** Web request threads run *only* when a client sends a frame. If every player sits silently reading Question 1 when the `3m` continuous battle clock expires — or if Bob disconnects and stays offline past `30s` — the backend itself must still finalize scores or remove Bob proactively.
+   - **Why `4` threads supports hundreds of rooms (`not` capped at 4 rooms):** Calling `scheduler.schedule(...)` stores a lightweight `ScheduledFuture<?>` inside the scheduler's delay heap consuming **`0` active CPU threads** while waiting. A `"battle-scheduler"` thread wakes up **only for a few milliseconds when a timer actually hits zero**, then immediately loops to the next due task. Having `4` threads prevents simultaneous timeouts from waiting behind a single slow DB transaction without wasting thread stack RAM on small cloud containers.
+   - **Why `thread.setDaemon(true)` + `@PreDestroy`:** The JVM does **not** shut down while non-daemon user threads remain alive. Marking background timer threads `daemon = true` (paired with `scheduler.shutdownNow()` in [`@PreDestroy shutdownScheduler()` Lines 119–122](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L119-L122)) ensures local stops and Docker container deployments exit cleanly without hanging.
+
+### 4.2 Why We Use `256` Striped Room Locks (`lockStripes`)
+
+Suppose Alice and Bob are in room `K7M2P9` (`questionCount = 2`), Alice finished Q2 already, and at `t = 14.800s`:
+- Thread A receives Bob's `POST /api/battle/rooms/K7M2P9/next`.
+- Thread B (`battle-scheduler`) triggers `completeMatchByTimeout("K7M2P9")` at the exact same millisecond.
+
+Without locking, both threads could read `room.status == IN_PROGRESS`, race to compute ranks, or double-broadcast `MATCH_COMPLETED`.
+
+- **Quiz Royale's Solution ([BattleService.java Lines 68, 89, 114–116, 1176–1178](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1176-L1178)):**
+  Allocates `256` plain mutex objects once at startup (`lockStripes`), mapping room codes deterministically:
+  `return lockStripes[Math.floorMod(code.hashCode(), 256)];`
+  *(Note why `Math.floorMod` is essential over raw `code.hashCode() % 256`: `String.hashCode()` can be **negative**! `%` can return `-42` and crash with `ArrayIndexOutOfBoundsException`, whereas `Math.floorMod` always returns `0..255`!)*
+- **Why Not Alternatives?**
+  - **Why not a single global lock (`synchronized(this)`)?** Every match on the entire server would queue behind one lock, stalling Room B while Room A waits on SQL.
+  - **Why not a `ConcurrentHashMap<String, Object>` creating one lock per roomCode?** Uncleaned map entries for thousands of finished temporary rooms would gradually leak RAM over months; fixed `256` stripes use permanent tiny fixed memory (`~4 KB`) with zero cleanup leaks and negligible collision rate!
+
+### 4.3 `ConcurrentHashMap`, `volatile`, and SQL `@UniqueConstraint`
+
+- **`ConcurrentHashMap`:** Standard Java `HashMap` throws `ConcurrentModificationException` or enters corrupted infinite lookup loops when accessed concurrently without external locks. `BattleService` uses `ConcurrentHashMap` for `activeRoomTimers`, `disconnectTimers`, and `userActiveSessions` (`ConcurrentHashMap.newKeySet()` for thread-safe multi-tab tracking).
+- **`volatile` ([JwtService.java Lines 25–26](../backend/src/main/java/com/quizroyale/quiz_royale/services/user/JwtService.java#L25-L26)):** Modern CPU cores cache field reads locally in L1/registers. Without `volatile`, Thread A initializing `cachedSigningKey` might publish a half-constructed reference or keep stale copies invisible to Thread B. `volatile` enforces memory visibility barriers across CPU threads so every HTTP/STOMP check reads the latest initialized key cleanly.
+- **SQL `@UniqueConstraint`:** Even beyond JVM locks, SQL guarantees uniqueness (`battle_answers(battle_question_id, user_id)`, `battle_participants(room_id, user_id)`, `user_category_stats(user_id, category)`).
+
+---
+
+## 5. Spring Boot From Zero: IoC Container, Beans, Constructor Injection & Transactions
+
+If you have never used Spring Boot before, it only does **three core jobs**:
+
+### 5.1 What Happens at `SpringApplication.run(...)`
+
+In [QuizRoyaleApplication.java](../backend/src/main/java/com/quizroyale/quiz_royale/QuizRoyaleApplication.java#L7-L13):
+1. **`@SpringBootApplication`** combines:
+   - **Auto-Configuration:** Inspects `build.gradle` classpath -> configures Tomcat, Jackson, HikariCP + Hibernate, Spring Security, Validation, and STOMP WebSockets automatically.
+   - **Component Scan:** Walks `com.quizroyale.quiz_royale.*` registering classes marked `@Configuration`, `@RestController`, `@Controller`, `@Service`, `@Repository`, and `@RestControllerAdvice` as managed singletons (**Beans**) inside Spring's **IoC (Inversion of Control) Container** (`ApplicationContext`).
+2. **`@EnableScheduling`** starts Spring's scheduled background task runner so `@Scheduled` cleanup methods in `PracticeService` (`Line 294`) and `BattleService` (`Line 1031`) run every `15` minutes (`app.cleanup.interval-ms=900000`).
+
+### 5.2 Dependency Injection (Constructor Injection vs. Field `@Autowired`)
+
+Instead of calling `new QuestionService(new QuestionRepository())` manually inside controllers, Spring resolves dependencies bottom-up and passes them into constructors automatically:
 
 ```java
-@SpringBootApplication
-public class QuizRoyaleApplication {
-    public static void main(String[] args) {
-        SpringApplication.run(QuizRoyaleApplication.class, args);
-    }
-}
-```
-`@SpringBootApplication` tells Spring to do three jobs when the app starts:
-1. **Auto-setup tools** from `build.gradle`: sees `webmvc` → starts Tomcat on port `8080`; sees `data-jpa` → connects HikariCP + Hibernate to H2 or PostgreSQL; sees `security` → sets up login filters; sees `websocket` → turns on `/ws` live channels.
-2. **Scan every folder** under `com.quizroyale.quiz_royale.*` for classes marked `@RestController`, `@Controller`, `@Service`, `@Repository`, or `@Configuration`.
-3. **Create one shared copy of each class** (called a "Bean") at startup and pass it wherever needed.
-
-### 4.2 Why Nobody Writes `new UserService()` Manually
-Without Spring, every controller would have to manually build `new UserService(new UserRepository(...), new BCryptPasswordEncoder(), new JwtService())`. Instead, Spring wires constructors automatically:
-
-```java
-// 1. Repository interface -> Spring generates the real SQL queries at startup
-public interface UserRepository extends JpaRepository<User, Long> { ... }
-
-// 2. Service declares what it needs in its constructor -> Spring passes them in automatically
-@Service
-public class UserService {
-    private final UserRepository userRepository;
-    private final PasswordEncoder passwordEncoder;
-    private final JwtService jwtService;
-
-    public UserService(UserRepository userRepository, PasswordEncoder passwordEncoder, JwtService jwtService) {
-        this.userRepository = userRepository;
-        this.passwordEncoder = passwordEncoder;
-        this.jwtService = jwtService;
-    }
-}
-
-// 3. Controller asks for UserService -> Spring passes shared services
+// AuthController.java (Lines 18-34)
 @RestController
 @RequestMapping("/api/auth")
 public class AuthController {
     private final UserService userService;
     private final PracticeService practiceService;
     private final BattleService battleService;
-    public AuthController(UserService userService, PracticeService practiceService, BattleService battleService) {
+
+    public AuthController(
+            UserService userService,
+            PracticeService practiceService,
+            BattleService battleService
+    ) {
         this.userService = userService;
         this.practiceService = practiceService;
         this.battleService = battleService;
@@ -280,275 +260,177 @@ public class AuthController {
 }
 ```
 
-**Why pass dependencies in the constructor (`private final`)?**
-1. Dependencies are locked (`final`) — nothing can change or clear them later.
-2. Unit tests (`UserServiceTest`, `PracticeServiceTest`, `QuestionServiceTest`, `BattleServiceTest`) can simply call `new UserService(fakeRepo, ...)` and test logic in milliseconds without starting Tomcat or a real database!
+**Why Constructor Injection (`private final`) vs. Alternatives?**
+- **Why not `@Autowired` directly on fields?** Field injection hides missing dependencies until runtime reflection runs, prevents marking fields immutable `final`, and forces brittle reflection hacks in unit tests. With constructor injection, plain Java unit tests (`PracticeServiceTest`, `UserServiceTest`, `BattleServiceTest`) instantiate `new UserService(mockRepo, encoder, jwtService)` directly with zero Spring container startup!
+- **Why not `static` global singletons (`UserService.getInstance()`)?** Static globals cannot easily be swapped with mocks during tests and break clean Spring transaction proxies.
 
-### 4.3 How Saving Everything Together Works (`@Transactional` & `TransactionTemplate`)
-Adding **`@Transactional`** on a service method tells Spring:
-*"Start one database transaction before this method runs. If everything succeeds, save all SQL edits together at the end. If any error is thrown, undo everything cleanly so half-saved data never happens."*
+### 5.3 `@Transactional` Proxies vs. Programmatic `TransactionTemplate` (Crucial Bug Prevention)
 
-How Spring runs `@Transactional`: Spring wraps your `@Service` inside an outer helper layer that opens the DB transaction before entering your method and commits right after your method finishes:
+An ACID database transaction ensures multi-table edits (`INSERT` answer + `UPDATE` participant score + `UPDATE` stats) either **commit all together** or **roll back cleanly together** if any step fails.
 
-```text
-PracticeController ──> [Spring Wrapper: open DB transaction] ──> PracticeService.nextQuestion() ──> [Wrapper: commit SQL]
-```
+- **Normal case (`PracticeService`):** Public service methods carry `@Transactional` (or `@Transactional(readOnly = true)` for reads, skipping Hibernate dirty-checking snapshots to save RAM/CPU). At runtime, Spring wraps `PracticeService` in an **AOP Proxy**:
+  ```text
+  PracticeController -> [Spring AOP Proxy: BEGIN TRANSACTION] -> PracticeService.nextQuestion() -> [Proxy: COMMIT / ROLLBACK]
+  ```
+  *Important rule:* Calling `this.helperMethod()` inside the same Java class skips the outer AOP proxy! Put `@Transactional` on the external entry method (`startSession`, `nextQuestion`, `getSession`), OR split into a separate injected `@Service`.
+- **Concurrent room case (`BattleService` uses `TransactionTemplate` instead of `@Transactional`):**
+  Suppose `BattleService.advanceQuestion` used `@Transactional` alongside `synchronized (lockFor(code))`:
+  1. Thread A acquires `lockFor("K7M2P9")` -> proxy actually starts SQL TX *before* entering the method!
+  2. Thread A finishes method logic -> **releases `synchronized (lock)`** -> **ONLY THEN does the Spring Proxy commit SQL!**
+  3. In that tiny window between unlocking and SQL commit, Thread B enters `synchronized (lock)` and reads **stale uncommitted rows** from the database!
 
-**Two important rules this explains in Quiz Royale:**
-1. **Calling `this.someMethod()` skips the wrapper:** Only calls coming *from outside* (like Controller → Service) cross the Spring wrapper, which is why public methods (`startSession`, `submitAnswer`, `nextQuestion`) carry `@Transactional`.
-2. **Why `BattleService` uses `TransactionTemplate` instead of `@Transactional`:**
-   Look at `BattleService.submitAnswer()`. It locks the room with `synchronized (lock)`. If that method used `@Transactional`, Spring would commit SQL **after** the whole method returned — meaning `synchronized (lock)` would unlock **before** PostgreSQL/H2 saved the new score! Another thread entering the lock could read old points!
-   Instead, `BattleService` calls `transactionTemplate.execute(...)` **inside** the `synchronized` block so the SQL commit finishes *while the lock is still held*, and only then sends STOMP WebSocket broadcasts (`publishEvents`).
-
-### 4.4 Why `JwtAuthenticationFilter` Is Created With `new` Instead of `@Component`
-Inside [SecurityConfig.java Line 89 & 123](../backend/src/main/java/com/quizroyale/quiz_royale/config/SecurityConfig.java#L89-L127), `JwtAuthenticationFilter` is created directly with `.addFilterBefore(new JwtAuthenticationFilter(), ...)`. If you added `@Component` on a filter extending `OncePerRequestFilter`, Spring Boot would register it globally on Tomcat **and** inside `SecurityFilterChain`, causing every request's JWT check to run twice!
-
-### 4.5 Backend Folder Layout (`backend/src/main/java/com/quizroyale/quiz_royale/`)
-
-```text
-com.quizroyale.quiz_royale/
-├── QuizRoyaleApplication.java      # App starting point (main method)
-├── config/                         # 6 startup & cross-cutting setup files
-│   ├── DatabaseUrlConfig.java      # Normalizes DataSourceProperties before HikariCP builds the DB pool
-│   ├── PostgresUrlNormalizer.java  # Converts postgres:// or jdbc:postgresql://user:pass@ into clean JDBC URLs
-│   ├── SecurityConfig.java         # Who can access which URL, CORS, BCrypt, JWT check
-│   ├── WebSocketConfig.java        # /ws connection door, broadcast/private queues, JWT check
-│   ├── DataInitializer.java        # Startup seed: default admin + 1,000 starter CSV questions
-│   └── GlobalExceptionHandler.java # Turns Java errors into clean JSON error responses
-├── controllers/                    # 8 HTTP REST & live STOMP entry doors
-│   ├── user/        AuthController, UserController
-│   ├── question/    QuestionController, AdminQuestionController
-│   ├── practice/    PracticeController
-│   ├── battle/      BattleController, BattleWebSocketController
-│   └── websocket/   WebSocketPingController
-├── dto/                            # 27 read-only Java record request/response shapes
-├── entities/                       # 9 SQL table classes (@Entity)
-├── repositories/                   # 8 Spring Data JPA SQL query interfaces
-└── services/                       # 7 files: 6 Spring @Service classes + PasswordPolicy helper
-    ├── user/        UserService, JwtService, PasswordPolicy
-    ├── question/    QuestionService, QuestionImportService
-    ├── practice/    PracticeService
-    └── battle/      BattleService
-```
-
-### 4.6 Complete Annotation Cheat Sheet (What Every `@...` Tag Does)
-
-| Group | Annotation | Plain Meaning | Where Used |
-|---|---|---|---|
-| **Startup & Setup** | `@Configuration` + `@Bean` | Setup classes that create ready-to-use objects (`SecurityFilterChain`, `PasswordEncoder`, startup seed) | `SecurityConfig`, `DataInitializer` |
-| | `@Value("${key:default}")` | Reads a setting from `application*.properties` or OS env vars (without `:default` in `prod`, startup refuses to boot if missing!) | `JwtService`, `SecurityConfig`, `BattleService`, `DataInitializer` |
-| | `@EventListener` | Runs a method automatically whenever someone's WebSocket connects or drops (`SessionConnectedEvent`, `SessionDisconnectEvent`) | `BattleService` presence tracking |
-| | `@PreDestroy` | Stops background timer threads cleanly when Tomcat shuts down (`scheduler.shutdownNow()`) | `BattleService` |
-| **HTTP Routes** | `@RestController` | Receives HTTP calls and turns return values into JSON automatically | `AuthController`, `UserController`, `PracticeController`, `BattleController`, `QuestionController`, `AdminQuestionController` |
-| | `@RequestMapping` + `@GetMapping` / `@PostMapping` / `@PutMapping` / `@DeleteMapping` | Maps URL paths & HTTP methods; returning `ResponseEntity<T>` lets us pick exact status codes (`201`, `204`, `200`) | All 6 REST controllers |
-| | `@PathVariable`, `@RequestParam` | Reads `{roomCode}`/`{id}` from URL paths, `?category=` query params, or `"file"` file uploads | `BattleController`, `AdminQuestionController`, `PracticeController` |
-| | `@RequestBody` + `@Valid` | Reads JSON into a `record` and verifies rules like `@NotBlank`, `@Email`, `@Size`, `@Min`, `@Max`, `@NotNull` automatically | `AuthController`, `PracticeController`, `BattleController`, `AdminQuestionController` |
-| | `@AuthenticationPrincipal` | Hands your controller the currently logged-in `User` found by `JwtAuthenticationFilter` | `UserController`, `PracticeController`, `BattleController` |
-| **Error Handling** | `@RestControllerAdvice` + `@ExceptionHandler` | One global error catcher across all REST controllers — formats failures into `{ timestamp, status, error, message, errors? }` JSON | `GlobalExceptionHandler` |
-| **WebSockets** | `@Controller` + `@MessageMapping` + `@DestinationVariable` | Receives live STOMP messages sent to `/app/...` | `BattleWebSocketController`, `WebSocketPingController` |
-| | `@SendTo`, `@SendToUser`, `@MessageExceptionHandler` | Sends live messages to `/topic/...` (everyone) or `/user/queue/...` (one player only, including errors to `/user/queue/errors`) | `WebSocketPingController`, `BattleWebSocketController` |
-| **Database (JPA)** | `@Entity`, `@Table`, `@Id`, `@GeneratedValue` | Links a Java class to a SQL table with auto-increment `BIGINT` ID | All 9 classes in `entities/` |
-| | `@Enumerated(EnumType.STRING)` | Saves `"JAVA"`, `"WAITING"` words in SQL instead of numbers (`0`, `1`) so reordering enums later never mixes up old data | `User`, `Question`, `PracticeSession`, `BattleRoom`, etc. |
-| | `@ManyToOne(fetch = LAZY)`, `@OneToMany`, `@OrderBy` | Links child rows to a parent via SQL Foreign Keys; saving/deleting the parent updates child rows automatically (`cascade = ALL`), and removing a child from the Java list deletes its SQL row too (`orphanRemoval = true`) | `BattleRoom`, `PracticeSession`, `UserCategoryStats`, `BattleAnswer` |
-| | `@UniqueConstraint` | Blocks duplicate column combinations right inside SQL (`battle_answers(battle_question_id, user_id)`) | `UserCategoryStats`, `BattleParticipant`, `BattleAnswer` |
-| | `@Query`, `@Param`, `@Transactional` | Custom JPQL SQL queries and transaction wrappers (`readOnly = true` skips unnecessary edit tracking on read queries) | `QuestionRepository`, `BattleRoomRepository`, `BattleParticipantRepository`, services |
-
-### 4.7 Spring Boot 4.2, Jackson 3 & Java 25 Upgrades (Extra Info)
-
-If you have read older Spring Boot `2.x` or `3.x` tutorials online, you will notice four important modern differences in Quiz Royale:
-
-1. **Jackson 3 uses `tools.jackson...` instead of `com.fasterxml.jackson...`:** [SecurityConfig.java Line 29](../backend/src/main/java/com/quizroyale/quiz_royale/config/SecurityConfig.java#L29) imports `tools.jackson.databind.ObjectMapper`. Spring Boot `4.2` ships Jackson 3 with updated package names, so importing old `com.fasterxml.jackson` packages fails compilation.
-2. **Modular autoconfiguration packages (`DataSourceProperties`):** In Spring Boot `4.2`, database properties live in `org.springframework.boot.jdbc.autoconfigure.DataSourceProperties` ([DatabaseUrlConfig.java Line 6](../backend/src/main/java/com/quizroyale/quiz_royale/config/DatabaseUrlConfig.java#L6)), rather than the older combined `spring-boot-autoconfigure` package.
-3. **`org.postgresql:postgresql` is `runtimeOnly` in Gradle:** [backend/build.gradle Line 27](../backend/build.gradle#L27) loads the PostgreSQL driver only at runtime so Java business logic stays database-agnostic. That is why [PostgresUrlNormalizerTest.java Line 15](../backend/src/test/java/com/quizroyale/quiz_royale/config/PostgresUrlNormalizerTest.java#L15) loads `Class.forName("org.postgresql.Driver")` dynamically when testing URL acceptance.
-4. **`PasswordPolicy` is a pure utility class (`7` files in `services/`, `6` `@Service` beans):** [PasswordPolicy.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/user/PasswordPolicy.java) uses a `private` constructor and `static` helper methods so DTO validation (`@Pattern` in `RegisterRequest`), `UserService`, and startup `DataInitializer` all share one single password rule source without creating an extra Spring bean.
+  **Why Quiz Royale solves this cleanly with `TransactionTemplate`:**
+  ```java
+  // Actual pattern in BattleService.java (Lines 597-676)
+  synchronized (lock) {
+      AdvanceOutcome outcome = transactionTemplate.execute(status -> {
+          // 1. Read DB, update rows, saveAll
+          return new AdvanceOutcome(...);
+      }); // <- SQL COMMIT finishes right here BEFORE synchronized (lock) unlocks!
+  }
+  if (shouldCancelTimer) cancelRoomTimer(code);
+  publishEvents(outboundEvents); // <- WebSocket I/O happens outside both DB transaction and lock!
+  ```
+  Wait: keeping network WebSocket pushes (`publishEvents`) **outside** both the SQL transaction AND the `synchronized` lock ensures slow client sockets never stall database locks or room threads!
 
 ---
 
-## 5. How Data Is Saved in SQL & Sent Safely to the Browser (Entities, DTOs, Snapshot Pattern)
+## 6. How Databases, Entities, DTOs & the Snapshot Pattern Work
 
-### 5.1 Three Concrete Reasons Controllers Return `DTO` Records Instead of Raw Database Entities
-1. **Hiding Sensitive or Cheat Data:**
-   - [User.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/user/User.java) holds the BCrypt `password` hash; [UserResponse.java](../backend/src/main/java/com/quizroyale/quiz_royale/dto/user/UserResponse.java) leaves `password` completely out.
-   - [PracticeQuestion.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/practice/PracticeQuestion.java) holds `correctOption` & `explanation`; [PracticeQuestionView.java](../backend/src/main/java/com/quizroyale/quiz_royale/dto/practice/PracticeQuestionView.java) sends `null` for `correctOption`, `explanation`, `correct`, and `timedOut` until the entire session reaches `COMPLETED`. And [BattleQuestionView.java](../backend/src/main/java/com/quizroyale/quiz_royale/dto/battle/BattleQuestionView.java) does not even contain a `correctOption` field!
-2. **Preventing Closed-Connection Crashes (`open-in-view=false`):**
-   [application.properties Line 23](../backend/src/main/resources/application.properties#L23) sets `spring.jpa.open-in-view=false`. That closes the SQL connection immediately when `@Service` returns so slow internet downloads never hold open DB connections. If a controller returned a raw `BattleRoom` entity whose lazy child list hadn't been loaded yet, Jackson turning it into JSON would crash. Returning clean `record` DTOs from `@Service` ensures all needed fields are ready before the DB connection closes.
-3. **Keeping Frontend Types Stable:** Changing an internal database column name later doesn't break frontend TypeScript interfaces ([types/api.ts](../frontend/src/types/api.ts)).
+Quiz Royale maps **9 Java `@Entity` classes** directly to **9 SQL tables**, operated via **8 Spring Data JPA Repository interfaces**:
 
-### 5.2 How Spring Data JPA Generates SQL Automatically
-Inside `repositories/`, we only write **Java interfaces** extending `JpaRepository<Entity, Long>` — Spring builds all the SQL code automatically:
+- **`users` ([User.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/user/User.java)):** Implements `java.security.Principal` (`getName() -> username`) so the exact same entity serves as HTTP `@AuthenticationPrincipal User` AND WebSocket STOMP `Principal`!
+- **`questions` ([Question.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/question/Question.java)):** Master catalog (`1,000` seeded rows + Admin edits/uploads).
+- **`practice_sessions` + `practice_questions` + `user_category_stats`:** Solo practice execution & permanent aggregate stats.
+- **`battle_rooms` + `battle_participants` + `battle_questions` + `battle_answers`:** Multiplayer battle execution.
 
-```java
-// Actual code: repositories/question/QuestionRepository.java
-public interface QuestionRepository extends JpaRepository<Question, Long> {
-    // 1. Method-name queries: Spring reads the method name and writes the WHERE clause!
-    boolean existsByQuestionTextIgnoreCase(String questionText);
-    List<Question> findByCategoryAndDifficultyOrderByIdDesc(Category category, Difficulty difficulty);
+### Why We Use the Snapshot Pattern Without a SQL Foreign Key (`practice_questions` / `battle_questions`)
 
-    // 2. Explicit JPQL (@Query uses Java class/field names, works on BOTH H2 and PostgreSQL!):
-    @Query("SELECT q.category, q.difficulty, COUNT(q) FROM Question q GROUP BY q.category, q.difficulty")
-    List<Object[]> countGroupedByCategoryAndDifficulty();
-}
-```
+Both `PracticeQuestion` and `BattleQuestion` copy `questionText`, `optionA`–`D`, `correctOption`, `explanation`, `category`, and `difficulty` straight into their own tables at match start, storing `source_question_id` cleanly as a `BIGINT NOT NULL` with **no `FOREIGN KEY` referencing `questions(id)`**.
 
-**Important Hibernate behaviors used across Quiz Royale:**
-- **Auto-Saving Changes Inside a Transaction ("Dirty Checking"):** Inside a `@Transactional` method, if you load a row and call a setter (like `participant.setScore(...)` or `existing.setQuestionText(...)`), Hibernate compares old and new values on commit and runs SQL `UPDATE` automatically.
-- **`JOIN FETCH` for Background Listeners:** `BattleParticipantRepository.findActiveParticipationsByUsername` uses `JOIN FETCH bp.room r` so WebSocket connect/disconnect listeners (running outside a transaction) load the room immediately and can read `bp.getRoom().getRoomCode()` without crashing (`LazyInitializationException` happens if Hibernate tries to load missing SQL rows after the DB connection has closed).
-- **`orphanRemoval = true`:** Removing a player from `room.getParticipants()` automatically executes `DELETE FROM battle_participants WHERE id = ?` on commit.
-- **`User implements Principal` ([User.java#L11,L45-L46](../backend/src/main/java/com/quizroyale/quiz_royale/entities/user/User.java#L11)):** By implementing Java's `Principal` interface (`getName()` returns `username`), our `User` database entity acts **directly** as both HTTP `@AuthenticationPrincipal User` and STOMP WebSocket `Principal`.
-- **Two-Way Link Helpers (`addParticipant`, `removeParticipant`, `addQuestion`):** Inside [BattleRoom.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/battle/BattleRoom.java#L98-L111) and [PracticeSession.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/practice/PracticeSession.java#L95), the SQL Foreign Key lives on the child row (`participant.setRoom(this)`). Calling `room.addParticipant(p)` updates **both** the Java list and the child's pointer together so inserts and `orphanRemoval` deletes always stay in sync.
+- **Why not a Foreign Key `REFERENCES questions(id)`?** If Question #42 has a Foreign Key from 50 past matches, an admin editing typo fixes in `questions` would rewrite history, and calling `DELETE /api/admin/questions/42` would throw a SQL Foreign Key constraint error (`500`).
+- **Why not soft-delete (`is_deleted = true`) on `questions`?** Soft-deletes clutter every admin query (`WHERE is_deleted = false`) and still cannot stop question wording edits from mutating past session reviews. Snapshots completely decouple active catalog maintenance from ongoing/finished games (explicitly tested in [PracticeIntegrationTest.java](../backend/src/test/java/com/quizroyale/quiz_royale/PracticeIntegrationTest.java#L120-L202))!
 
-### 5.3 The Snapshot Pattern (`source_question_id` Without a Database Foreign Key)
-When a solo practice session or live battle starts, Quiz Royale **copies** `questionText`, `optionA`–`D`, `correctOption`, `explanation`, `category`, and `difficulty` into dedicated snapshot rows in `practice_questions` or `battle_questions`. `source_question_id` (`BIGINT NOT NULL`) has **no SQL Foreign Key** pointing to `questions.id`.
+### Why `spring.jpa.open-in-view=false` (`application.properties Line 23`)
 
-**Why?** Admins can edit questions (`PUT /api/admin/questions/{id}`) or hard-delete them (`DELETE /api/admin/questions/{id}`) anytime without SQL Foreign Key errors and without altering old practice reviews or battle scoreboards (verified directly in `PracticeIntegrationTest`).
+Spring Boot sets `open-in-view=true` by default, keeping a valuable HikariCP DB connection checked out across the entire HTTP JSON serialization & network transfer phase. Under slow mobile connections on free-tier PostgreSQL plans (`~10–20` max connections), holding DB sockets idle exhausts the pool quickly! Setting **`open-in-view=false`** releases the connection back to HikariCP immediately when `@Service` finishes, while forcing clean explicit loading via `@EntityGraph` (`PracticeSessionRepository.findById`) and `JOIN FETCH` (`BattleParticipantRepository.findActiveParticipationsByUsername`) — preventing slow N+1 query bugs cleanly!
 
 ---
 
-## 6. How Logins, Tokens (`JWT`), Permissions & Browser Security (`CORS`) Work
+## 7. Authentication & Security From Zero: BCrypt Passwords, Stateless JWT & CORS
 
-### 6.1 Every Incoming HTTP Request Goes Through These Steps ([SecurityConfig.java#L63-L161](../backend/src/main/java/com/quizroyale/quiz_royale/config/SecurityConfig.java#L63-L161))
-If you know Express middleware (`app.use(cors())` → `verifyJwt` → `requireRole` → routes → error handler), Spring Security runs in the exact same order:
+Quiz Royale secures HTTP routes in [SecurityConfig.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/SecurityConfig.java#L1-L162) and mints/verifies tokens in [JwtService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/user/JwtService.java#L1-L89).
 
-```mermaid
-flowchart LR
-    REQ["HTTP Request<br/>Authorization: Bearer eyJ..."] --> CORS["1. CorsConfigurationSource<br/>SecurityConfig L105-116"]
-    CORS --> JWT["2. JwtAuthenticationFilter<br/>SecurityConfig L123-161"]
-    JWT --> AUTH["3. authorizeHttpRequests<br/>SecurityConfig L78-88"]
-    AUTH -- "401 / 403" --> ERR1["writeJsonError() L94-103"]
-    AUTH -- Allowed --> DS["4. Controller Method"]
-    DS --> VAL["5. @Valid Validation"]
-    VAL -- Fails rules --> GEH["GlobalExceptionHandler -> 400 JSON"]
-    VAL -- Valid --> SVC["6. @Service -> @Repository -> SQL"]
-```
+### 7.1 Passwords: Why `BCryptPasswordEncoder` (and Not Plaintext or SHA-256)
 
-What happens step by step when React calls `POST /api/practice/start`:
-1. **Browser Cross-Domain Permission (`CORS`, `Lines 103–114`):** Checks the request `Origin` against `allowedOrigins` (`setAllowedOriginPatterns`), allows `GET, POST, PUT, PATCH, DELETE, OPTIONS` and headers `Authorization, Content-Type`, and sets `allowCredentials = true`. Browser `OPTIONS` permission checks are answered right here before checking any JWT.
-2. **No Login Sessions on Server (`Lines 66–71`):** Disables cookies, CSRF cookie checks, and HTML form logins (`SessionCreationPolicy.STATELESS`) so zero login sessions sit in server RAM — every API call brings its own JWT.
-3. **`JwtAuthenticationFilter` (`Lines 121–159`):** Reads `Authorization: Bearer <token>`, verifies the signature & 24h expiry via `jwtService.extractUsernameIfValid(token)`, fetches `User` from the DB (`Line 141`), wraps `user` + `SimpleGrantedAuthority("ROLE_" + user.getRole().name())` into `UsernamePasswordAuthenticationToken`, and saves it onto the current request (`SecurityContextHolder`, `Line 153`) so `@AuthenticationPrincipal User` works inside controllers.
-4. **URL Permission Rules (`Lines 78–86`, checked top-to-bottom!):**
-   - `"/api/auth/**"` & `"/ws/**"` → `.permitAll()` (anyone can open them)
-   - `"/api/admin/**"` → `.hasRole("ADMIN")` (admins only)
-   - `"/api/users/me"` → `.authenticated()` *(must sit **above** `/api/users/**` so regular `PLAYER` accounts can load their own profile!)*
-   - `"/api/users/**"` → `.hasRole("ADMIN")`
-   - Everything else → `.authenticated()` (any signed-in user)
-5. **Clean JSON Errors (`Lines 72–77, 92–101` & `GlobalExceptionHandler`):** Uses Jackson `ObjectMapper` so rejected logins (`401`), forbidden pages (`403`), and bad form inputs (`400`) return clean JSON instead of HTML error pages.
+- **Never plaintext:** Anyone reading SQL sees raw user passwords.
+- **Why not fast hashes (`MD5`/`SHA-256`)?** GPUs compute billions of unsalted SHA-256 guesses per second (`rainbow tables` crack common passwords instantly).
+- **Why `BCrypt` (`SecurityConfig Line 120`):** Intentionally slow adaptive hashing (default `strength = 10` key-stretching rounds) AND embeds a unique cryptographically random **salt** inside every `$2a$10$...` output string so identical passwords across two users produce completely unrelated hashes.
 
-### 6.2 How `JwtService` Creates & Verifies Login Tokens ([JwtService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/user/JwtService.java))
-- **Password Scrambling + Random `salt`:** Passwords are scrambled using `BCryptPasswordEncoder` (`SecurityConfig Line 118`) so plain passwords are never stored. BCrypt automatically mixes a fresh random text string called a **salt** into each password before scrambling it (`$2a$10$...`), so even if two users pick the exact same password, their stored database strings look completely different.
-- **How `ADMIN` vs `PLAYER` Roles Work:** Public sign-up (`UserService.register`) accepts only `username`, `email`, and `password` (requiring a strong password via `PasswordPolicy`) and **always saves `User.Role.PLAYER`**. There is intentionally no public sign-up option to request `ADMIN`. Instead, `DataInitializer` automatically creates the configured `User.Role.ADMIN` account(s) at startup from `ADMIN_USERNAME` / `ADMIN_EMAIL` / `ADMIN_PASSWORD` (rejecting weak admin passwords in `prod`; explained in full in [01-ARCHITECTURE-AND-FLOW § 9.1](01-ARCHITECTURE-AND-FLOW.md#91-startup-database-seeding-datainitializerjava-lines-159)).
-- **`generateToken(User)` (`Lines 39–51`):** Creates a 3-part signed string (`header.payload.signature`) storing `sub` (`username`), `userId`, `role` (`PLAYER` or `ADMIN`), issued time (`iat`), and expiration time (`exp`, `now + 86400000 ms` = `24 hours`).
-- **What `Base64` Means & Cached Signing Key (`Lines 25–37`):** Environment variables and `.properties` files only safely store normal printable characters, whereas a cryptographic key is raw binary bytes. **Base64** is simply a reversible encoding format that writes binary bytes as standard text (`A–Z`, `a–z`, `0–9`, `+`, `/`, `=`). Decoding `jwt.secret` from Base64 on every HTTP request wastes CPU, so `getSigningKey()` decodes it once, caches the `SecretKey` in a `volatile` field (`cachedSigningKey`), and only recalculates it if `secretKey` changes.
-- **What `HMAC` Validation Means (`Lines 61–79`):** **HMAC** (Hash-based Message Authentication Code) combines the token's `header.payload` text with the server's secret `SecretKey` in a one-way cryptographic formula to produce the 3rd part (`signature`). Anyone (including the browser) can Base64-decode the middle `payload` to see `"role": "PLAYER"`, **but** if someone tries editing it to `"ADMIN"`, `extractUsernameIfValid(token)` recomputes the HMAC using the server's `SecretKey`, sees that the signature doesn't match, and rejects the request (`401`).
+### 7.2 Stateless JWT (`SessionCreationPolicy.STATELESS`) vs. Server Session Cookies
 
-### 6.3 Every HTTP Status Code Used by Quiz Royale
-
-| Code | When the Backend Returns It |
-|---|---|
-| `200 OK` | `login`, `/api/users/me`, `/api/questions/categories`, practice answer/next/get/stats, battle join/ready/start/cancel/get/list, CSV import |
-| `201 Created` | `register`, admin create question, start practice, create battle room |
-| `204 No Content` | Logout (`POST /api/auth/logout`), admin delete question, leave battle room |
-| `400 Bad Request` | `@Valid` field errors (`errors` map), bad JSON/enum, insufficient bank questions, `<2` players or unready players on start |
-| `401 Unauthorized` | Missing/expired/tampered JWT or wrong password on login |
-| `403 Forbidden` | `PLAYER` calls `/api/admin/**` or `/api/users`, reading someone else's practice session, peeking into an active/finished battle you are not in |
-| `404 Not Found` | Unknown `id`, `sessionId`, or `roomCode` |
-| `409 Conflict` | Duplicate email/username/question, re-answering already answered practice question, joining a full or already-started room |
-| `413 Payload Too Large` | Uploaded CSV file exceeds `5 MB` limit |
-
----
-
-## 7. How Live Multiplayer (`WebSockets` + `STOMP`) Works Step by Step
-
-### 7.1 Why STOMP Over WebSocket Beats Regular REST & Polling
-
-| Option | How It Works | Why It Does or Doesn't Work for Live Battles |
+| Feature | Stateful Server Sessions (`HttpSession` + Cookies) | Stateless JWT (`Authorization: Bearer <token>`) Used Here |
 |---|---|---|
-| Regular REST (`fetch`) | Browser asks → Server answers → Connection closes | Server cannot push `"Bob joined"`, live opponent progress, or `"Battle ended"` unless React keeps asking manually |
-| HTTP Polling (`setInterval`) | Browser sends repeated `GET` checks every N ms | Wastes network traffic and adds unnecessary delay between when an opponent finishes or drops and when everyone sees it |
-| Raw WebSocket (`/ws`) | Keeps 1 live two-way channel open (`HTTP 101 Switching Protocols`) | Only sends plain unformatted text — **has no named routes (`/app/...`), no room broadcast channels (`/topic/...`), no private user queues (`/user/queue/...`), and browser WebSockets cannot send HTTP `Authorization` headers when opening** |
-| **STOMP over WebSocket** | Standard lightweight text/JSON format over WebSocket (`CONNECT`, `SUBSCRIBE`, `SEND`, `MESSAGE`, `ERROR`) | Adds STOMP headers (carrying JWT on `CONNECT`!), channel routes, public room topics, private per-player replies, and automatic `10s` keep-alive heartbeats |
+| Server RAM needed per logged-in user | Keeps session objects in backend heap (`or external Redis session store`) | **`0` bytes** of login session RAM on backend |
+| Scaling / Rebuilding containers | Restarting backend logs everyone out unless external session store exists | Tokens stay valid across container restarts cleanly as long as `JWT_SECRET` matches |
+| Cross-Origin Frontend (`Vercel` -> `Render`) + WebSockets | Subject to third-party cookie restrictions (`SameSite=None; Secure`) and CSRF vulnerabilities | Browser attaches explicit `Authorization: Bearer <jwt>` in both REST calls and STOMP `CONNECT` frames (`CSRF` disabled cleanly at Line 66!) |
 
-### 7.2 Exact Messages Sent Over the Wire (`@stomp/stompjs` ↔ Spring Boot)
+### 7.3 Inside a Quiz Royale JWT ([JwtService.java Lines 39–79](../backend/src/main/java/com/quizroyale/quiz_royale/services/user/JwtService.java#L39-L79))
 
-**Step 1 — Open WebSocket pipe:** Browser requests `GET /ws` asking to `Upgrade: websocket`; Tomcat replies **`101 Switching Protocols`**.
+A JWT consists of 3 **Base64Url** segments separated by dots (`header.payload.signature`):
+- **Header:** `{"alg":"HS384"}` (chosen automatically by `jjwt` for our 48-byte key).
+- **Payload (Claims):** `{"sub":"alice","userId":2,"role":"PLAYER","iat":1796...,"exp":1796...}` (`+86,400,000 ms` = `24` hours). *Base64 is encoding, NOT encryption — React reads `exp` directly in `AuthContext.tsx`!*
+- **Signature (`HMAC`):** Computed by combining `header.payload` + decoded `secretKey` (`jwt.secret`, minimum `32` bytes / `256` bits). If a client edits `"role":"PLAYER"` to `"ADMIN"`, `JwtService.getClaims(token)` detects signature mismatch (`JwtException`) and `JwtAuthenticationFilter` leaves the request unauthenticated (`401`).
 
-**Step 2 — Client logs in over STOMP (`CONNECT` carrying JWT):**
-```text
-CONNECT
-Authorization:Bearer eyJhbGciOiJIUzM4NCJ9...
-accept-version:1.2,1.1,1.0
-heart-beat:10000,10000
-
-\0
-```
-*(Every STOMP frame ends with a `\0` null byte.)*
-
-> **Why `SecurityConfig` permits `/ws/**` ([Line 81](../backend/src/main/java/com/quizroyale/quiz_royale/config/SecurityConfig.java#L81)):** Browser `new WebSocket(url)` cannot set HTTP `Authorization` headers during Step 1, and putting JWTs inside `?token=...` query strings exposes tokens in proxy logs. So HTTP lets Step 1 open (origin-checked via `setAllowedOriginPatterns` in [WebSocketConfig Line 50](../backend/src/main/java/com/quizroyale/quiz_royale/config/WebSocketConfig.java#L50)), and **`JwtStompAuthInterceptor`** enforces the JWT immediately on Step 2 (`STOMP CONNECT`). Missing or invalid tokens throw `MessageDeliveryException` and close the socket right away.
-
-**Step 3 — Client listens to channels (`SUBSCRIBE`):**
-```text
-SUBSCRIBE
-id:sub-0
-destination:/topic/room/K7M2P9
-
-\0
-```
-```text
-SUBSCRIBE
-id:sub-1
-destination:/user/queue/battle
-
-\0
-```
-*(Plus `/user/queue/errors` so rejected actions pop up as warning toasts in React.)*
-
-**Step 4 — Client sends answer (`SEND`):**
-```text
-SEND
-destination:/app/room/K7M2P9/answer
-content-type:application/json
-
-{"questionNumber":1,"selectedOption":"B"}\0
-```
-
-**Step 5 — Server pushes back two different `MESSAGE` frames (without spoiling the right answer or live score):**
-- **Privately ONLY to the player who answered (`/user/queue/battle` → `BattleSubmissionAck`):**
-  `{"accepted":true,"questionNumber":1,"selectedOption":"B","reason":null,"timestamp":"..."}`
-- **Publicly to everyone in the room (`/topic/room/K7M2P9` → `BattleRoomEvent`):**
-  `{"type":"PROGRESS_UPDATED","roomCode":"K7M2P9","message":"alice answered question 1 of 5","leaderboard":[...],...}` *(note: `score` and `correctAnswers` stay masked as `0` until `MATCH_COMPLETED`!)*
-
-### 7.3 How Spring Routes STOMP Internally ([WebSocketConfig.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/WebSocketConfig.java#L55-L115))
-
-```text
-Client SEND /app/room/K7M2P9/answer
-  └─> clientInboundChannel -> JwtStompAuthInterceptor (checks accessor.getUser() != null!)
-        └─> Prefix "/app" invokes BattleWebSocketController.submitAnswer()
-              └─> BattleService saves answer & calls:
-                    ├─> convertAndSendToUser("alice", "/queue/battle", ack) -> ONLY Alice's /user/queue/battle
-                    └─> convertAndSend("/topic/room/K7M2P9", event)         -> ALL room subscribers via SimpleBroker
-```
-
-- **Why `HTTP 101 Switching Protocols`, `SimpleBroker`, `ChannelInterceptor`, and `Principal` Exist Together:**
-  1. **`HTTP 101 Switching Protocols` (`Upgrade: websocket`) & Non-Blocking NIO Idle Sockets:** Regular HTTP is strictly request-then-close, so the server cannot push a surprise question to your screen later. Connecting to `/ws` starts with a normal HTTP request carrying `Upgrade: websocket`; Spring replies `101 Switching Protocols` and keeps that TCP socket open indefinitely. **Important:** Open idle WebSockets hold **`0` worker threads** while waiting — Tomcat's NIO `Poller` uses OS socket event notification (`Selector`) to watch open connections passively, and Spring's pooled inbound/outbound STOMP channel threads wake up **only for the milliseconds** needed to send or receive a frame before returning cleanly to their pools.
-  2. **`ChannelInterceptor` (`JwtStompAuthInterceptor`):** An **interceptor** is code Spring runs automatically before forwarding an incoming message. Here, `JwtStompAuthInterceptor` inspects the initial STOMP `CONNECT` frame, validates its `Authorization: Bearer <token>` JWT, and rejects unauthenticated sockets before they ever subscribe to a room.
-  3. **`Principal` (`accessor.setUser(authToken)`):** **`Principal`** is standard Java's interface representing the currently authenticated user. Because our `User` class implements `Principal` (`getName()` returns `username`), Spring can automatically inject `Principal` into any `@MessageMapping` controller method (such as `BattleController`) so the server knows with certainty *who* clicked `"READY"` or `"SUBMIT"`, without trusting any username field sent in JSON.
-  4. **`SimpleBroker` (`enableSimpleBroker("/topic", "/queue")`):** Spring's built-in in-memory message router (**broker**). When `BattleService` sends an updated room JSON object to `/topic/battle/K7M2P9`, `SimpleBroker` checks its RAM list of open WebSocket sessions subscribed to `/topic/battle/K7M2P9` and pushes that JSON frame down every matching socket immediately.
-- **Important Detail (`WebSocketConfig Line 77`):** `JwtStompAuthInterceptor` calls `MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class)` instead of `StompHeaderAccessor.wrap(message)`. `getAccessor` modifies the real message headers directly (unlike `wrap`, which makes a separate copy), ensuring `accessor.setUser(authToken)` stays attached to the WebSocket session for every later `SEND`, `SUBSCRIBE`, and `DISCONNECT` frame!
-- **Why `heart-beat:10000,10000` Is Used (+ Multiple Tabs & 30s Disconnect Grace):** During a `15s` quiz countdown or while waiting in a lobby, a player might not send any STOMP message for several seconds. Network equipment (home Wi-Fi routers, mobile NAT gateways, and cloud proxies/load balancers) often drops connections that appear completely silent, and TCP does not always report a broken Wi-Fi signal immediately. Setting **`heart-beat:10000,10000`** tells browser and server to exchange tiny automatic ping signals every `10,000 ms` (`10s`) when idle. That keeps live sockets open AND lets Spring notice a dropped connection promptly so the `30s` reconnect grace timer starts accurately. `BattleService` also tracks open tab IDs per username in `userActiveSessions`, so closing a spare browser tab keeps you online — only closing your **last** active tab starts the `30s` reconnect grace timer.
+*(Remember: Why is `JwtAuthenticationFilter` created with `new JwtAuthenticationFilter()` in [SecurityConfig.java Line 89](../backend/src/main/java/com/quizroyale/quiz_royale/config/SecurityConfig.java#L89) instead of `@Component`? Spring Boot auto-registers any `@Component` `Filter` bean straight onto Tomcat's global filter chain AND Spring Security's chain would register it again — executing JWT DB lookups twice per HTTP request!)*
 
 ---
 
-## 8. Full Story From Button Click to Database (Startup → Login → Practice → Battle)
+## 8. WebSockets & STOMP From Byte Zero (First Principles to Live Code)
 
-1. **Backend Startup (`QuizRoyaleApplication` → `DataInitializer`):**
-   `DatabaseUrlConfig` (`PostgresUrlNormalizer`) normalizes any `postgresql://` / `jdbc:postgresql://user:pass@...` URL first → HikariCP connects (`H2` memory DB locally, `PostgreSQL` in `prod`) → Hibernate builds the 9 SQL tables → Spring creates all 8 repositories, all 6 `@Service` beans (+ static `PasswordPolicy`, where `BattleService` allocates `256` per-room locks + `4`-thread `battle-scheduler` daemon timer pool, and `@EnableScheduling` runs background DB cleanup), `SecurityFilterChain`, and `WebSocketConfig` → `DataInitializer.seedInitialData` safely seeds (only if missing, so restarts never duplicate data) the `ADMIN` account and `1,000` starter questions from [questions-seed.csv](../backend/src/main/resources/data/questions-seed.csv) (`112` for DSA and `111` each for Java, Python, C++, OOPS, DBMS, OS, CN, and System Design) when the `questions` table is empty.
-2. **Browser Startup (`index.html` → `main.tsx` → `App.tsx`):**
-   A small `<script>` in `<head>` sets `<html data-theme="...">` right away before paint so dark mode doesn't flash white → `AuthProvider` discards expired local JWTs (`>24h`) synchronously and verifies active tokens with `GET /api/users/me` (`200` restores session, `401` signs out to `/auth`).
-3. **Sign In / Register / Logout (`/auth`):** `POST /api/auth/register` or `/login` verifies BCrypt password hash, returns `AuthResponse` (`24h` JWT), and saves it in `localStorage`; signing out calls `POST /api/auth/logout` to clean up finished/active Practice rows and viewerless Battle rooms while clearing browser-tracked `seenQuestionIds` (which live in tab-scoped `sessionStorage` so closing the tab also frees them immediately).
-4. **Solo Practice (`/practice` → `/practice/:sessionId`):**
-   - Starting runs a synchronized `3 -> 2 -> 1` countdown overlay ([MatchCountdownOverlay.tsx](../frontend/src/components/MatchCountdownOverlay.tsx)) concurrently with `POST /api/practice/start` so backend unseen-first selection happens behind the screen: frontend passes per-user seen IDs (`seenQuestions.ts`) in `excludeQuestionIds`; `POST /api/practice/start` cleans prior `COMPLETED` sessions for that user, draws unseen questions randomly first (`selectQuestionsWithExclusions`) before wrapping randomly once exhausted, copies them into `practice_questions` snapshot rows (`source_question_id` without a FK), sets a single whole-session `sessionDeadline` if `TIMED` (default `180s` / `3` min; presets `30s`–`30m`), and sends `correctOption: null`, `explanation: null`, and `score: 0`.
-   - React recalculates remaining seconds every `250ms` using `sessionDeadline - Date.now()`, listens for `A–D` / `1–4` + `Enter` hotkeys, and submits your pick in 1 click when you press **`Next Question`** (`POST /api/practice/{sessionId}/next`).
-   - Right/wrong badges, score, and beginner-friendly explanations unlock together in `review[]` only once the session finishes (`COMPLETED`) or `sessionDeadline` expires!
-5. **Live Battle (`/` → `/battle/:roomCode`):**
+### 8.1 Why Plain HTTP Cannot Drive Live Multiplayer Rooms
+
+1. **Standard HTTP REST (`fetch`):** Client opens connection -> sends request -> server replies -> connection finishes. **The server cannot initiate a push message to Chrome** when Bob clicks "Ready", answers a question, or loses Wi-Fi.
+2. **Short Polling (`setInterval GET`):** Chrome asks every 500ms `"Anything new?"`. Most replies are empty `200 OK` responses wasting HTTP headers, CPU, and HikariCP database queries — plus delays of up to the poll interval!
+3. **Long Polling:** Chrome sends a `GET` that blocks an HTTP thread until an event occurs, wasting worker threads and reconnecting repeatedly.
+4. **Server-Sent Events (`SSE`):** Persistent **1-way** stream (`Server -> Client` only). Good for live notifications, but sending messages back (`Client -> Server`) still needs separate HTTP POST calls without unified frame heartbeats.
+5. **Raw WebSocket (`ws://` / `wss://`):** Full-duplex **2-way persistent TCP socket**, **but** gives you only an unstructured pipe of text/binary bytes: no topic routing (`/topic/room/...`), no private user delivery (`/user/queue/...`), no built-in client headers on standard browser `new WebSocket()` handshake to carry JWT cleanly!
+
+### 8.2 How WebSocket Upgrade + STOMP Protocol Solve Every Limitation
+
+**STOMP (Simple Text Oriented Messaging Protocol)** runs clean text command frames directly inside the persistent WebSocket stream — giving WebSockets clean routes, headers, pub/sub topics, and heartbeats!
+
+#### Step-by-Step Wire Walkthrough (Using Exact Quiz Royale Messages)
+
+1. **Step 1 — Opening the Pipe via HTTP `101 Switching Protocols`:**
+   `@stomp/stompjs` inside [useBattleSocket.ts Lines 89–138](../frontend/src/services/useBattleSocket.ts#L89-L138) opens a browser WebSocket to `/ws` (`SecurityConfig Line 83` allows `/ws/**` at HTTP level because browser `new WebSocket()` cannot attach HTTP `Authorization` headers, while `WebSocketConfig Line 51` checks the request `Origin` against `allowedOriginPatterns`):
+   ```http
+   GET /ws HTTP/1.1
+   Host: localhost:8080
+   Upgrade: websocket
+   Connection: Upgrade
+   Origin: http://localhost:5173
+   Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
+   ```
+   Tomcat validates `Origin` and replies:
+   ```http
+   HTTP/1.1 101 Switching Protocols
+   Upgrade: websocket
+   Connection: Upgrade
+   Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+   ```
+   The TCP socket does **not** close — it switches permanently into bidirectional WebSocket framing, consuming **`0` busy worker threads** while idle via Tomcat's NIO `Poller`.
+
+2. **Step 2 — Authenticating Inside STOMP `CONNECT` (`ChannelInterceptor`):**
+   Immediately after `101`, Chrome sends a STOMP `CONNECT` frame carrying your JWT inside native STOMP headers (each frame terminates with a `\0` null byte):
+   ```text
+   CONNECT
+   Authorization:Bearer eyJhbGciOiJIUzM4NCJ9...
+   accept-version:1.2,1.1,1.0
+   heart-beat:10000,10000
+
+   \0
+   ```
+   Inside [WebSocketConfig.java Lines 73–115](../backend/src/main/java/com/quizroyale/quiz_royale/config/WebSocketConfig.java#L73-L115), **`JwtStompAuthInterceptor`** (implementing `ChannelInterceptor`) intercepts every inbound message in `preSend`:
+   - Reads the mutable accessor via **`MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class)`** (`Line 77` — critically NOT `StompHeaderAccessor.wrap(message)`! `.wrap(...)` clones a separate copy so `setUser(...)` would be silently lost on later frames, whereas `getAccessor(...)` mutates the real live session headers directly!).
+   - On `CONNECT`: checks `"Bearer "`, calls `jwtService.extractUsernameIfValid(token)`, loads `User` from SQL, builds `UsernamePasswordAuthenticationToken(user, null, [ROLE_...])`, and binds **`accessor.setUser(authToken)`** (`Line 105`). Missing/invalid tokens throw `MessageDeliveryException`, terminating the socket cleanly!
+   - On `SEND` or `SUBSCRIBE` (`Lines 106–111`): rejects `"Unauthenticated STOMP session"` immediately if `accessor.getUser() == null`.
+   - Spring replies `CONNECTED` back to the client!
+
+3. **Step 3 — Why `heart-beat:10000,10000` (`10s`) Matters:**
+   While players read a question silently for `25s`, zero STOMP messages travel. Home Wi-Fi routers, mobile NAT gateways, and cloud proxies (Render/AWS/Nginx) aggressively kill silent TCP connections! `heartbeatIncoming: 10000` + `heartbeatOutgoing: 10000` sends tiny 1-byte newline keep-alives every `10s` both ways so sockets stay open AND dead tabs get detected promptly so `BattleService`'s `30s` disconnect grace timer starts accurately!
+
+4. **Step 4 — Subscribing, Sending & Spring's `SimpleBroker` Routing:**
+   ```mermaid
+   sequenceDiagram
+       participant C as Browser (@stomp/stompjs)
+       participant IN as clientInboundChannel (JwtStompAuthInterceptor)
+       participant CTRL as BattleWebSocketController (@MessageMapping)
+       participant SVC as BattleService
+       participant BRK as SimpleBroker (/topic and /queue)
+
+       C->>IN: SUBSCRIBE /topic/room/K7M2P9 and /user/queue/battle
+       IN->>BRK: accessor.getUser() != null -> Register subscriptions
+       C->>IN: SEND /app/room/K7M2P9/ready {"ready":true}
+       IN->>CTRL: Route prefix /app -> toggleReady(roomCode, req, principal)
+       CTRL->>SVC: battleService.toggleReady(principal.getName(), ...)
+       SVC->>BRK: convertAndSend("/topic/room/K7M2P9", READY_CHANGED event)
+       BRK-->>C: MESSAGE /topic/room/K7M2P9 (delivered to all subscribed room tabs)
+   ```
+   - **Why `SimpleBroker` vs. RabbitMQ/ActiveMQ External STOMP Relay?** `enableSimpleBroker("/topic", "/queue")` (`WebSocketConfig Line 57`) stores topic subscribers cleanly in memory inside our single JVM with zero external broker servers to pay for or operate. Scaling horizontally across `2+` backend instances later would replace `enableSimpleBroker` with `enableStompBrokerRelay` connected to RabbitMQ or Redis Pub/Sub.
+   - **Why Quiz Royale uses Hybrid REST + STOMP (not 100% STOMP):** `POST /api/battle/rooms`, `POST /join`, and `POST /next` use normal REST HTTP so the caller gets direct guaranteed synchronous responses (`201`, personalized `questions[]`, exact `400`/`409`/`403` status codes cleanly handled by `useSerializedStepQueue` and `try/catch`), while room-wide events (`PLAYER_JOINED`, `READY_CHANGED`, `MATCH_STARTED`, `PROGRESS_UPDATED`, `MATCH_COMPLETED`, `ROOM_CANCELLED`) fan out instantaneously via STOMP!
+
+---
+
+## 9. Complete Timeline From App Start to Live Multiplayer Battle End
+
+1. **Backend Boot (`QuizRoyaleApplication` -> `DataInitializer`):**
+   `DatabaseUrlConfig` + `PostgresUrlNormalizer` normalize cloud `postgresql://` / embedded-password URLs before HikariCP connects -> Hibernate creates/updates the 9 tables -> Spring wires all 8 repositories, 6 `@Service` beans (`BattleService` creates `256` room locks + `4` `"battle-scheduler"` daemon threads), `SecurityFilterChain`, and `WebSocketConfig` -> `DataInitializer` creates `ADMIN` and seeds `1,000` curated questions from [questions-seed.csv](../backend/src/main/resources/data/questions-seed.csv) (`112` DSA + `111` each in the other 8 subjects) when `app.seed.questions=true` and `questions` is empty.
+2. **Browser Boot (`index.html` -> `main.tsx` -> `App.tsx`):**
+   `<head>` script applies saved/preferred `data-theme` before paint -> `AuthProvider` discards expired local JWTs (`>24h`) synchronously (`isTokenExpired` + `clearSeenQuestionIds()`) and verifies active tokens via `GET /api/users/me`.
+3. **Solo Practice (`/practice`):**
+   Clicking Begin / Quick Drill runs `<MatchCountdownOverlay />` (`3 -> 2 -> 1`, `550ms`/step) in `Promise.all` alongside `POST /api/practice/start` (passing `excludeQuestionIds` from tab-scoped `sessionStorage`). `PracticeService` sweeps old completed sessions for that user, draws unseen questions first (`selectQuestionsWithExclusions`), snapshots rows into `practice_questions`, sets `sessionDeadline`, and returns spoiler-free `questions[]`. Players toggle options freely at `0ms`, jump instantaneously on `Next Question` while `useSerializedStepQueue` records `POST /next` sequentially in the background, and review full explanations once `COMPLETED` or timed out.
+4. **Live Battle (`/` -> `/battle/:roomCode`):**
 
 ```mermaid
 sequenceDiagram
@@ -556,43 +438,50 @@ sequenceDiagram
     actor Guest as Bob (Guest)
     participant API as Backend (BattleController / BattleWebSocketController / BattleService)
 
-    Host->>API: POST /api/battle/rooms (code K7M2P9; host ready=true)
+    Host->>API: POST /api/battle/rooms (code K7M2P9, host ready=true)
     Guest->>API: POST /api/battle/rooms/K7M2P9/join
-    Host->>API: /ws + STOMP CONNECT (JWT) + SUB /topic/room/K7M2P9 & /user/queue/battle
-    Guest->>API: /ws + STOMP CONNECT (JWT) + SUB /topic/room/K7M2P9 & /user/queue/battle
+    Host->>API: /ws + STOMP CONNECT (JWT) + SUB /topic/room/K7M2P9 and /user/queue/battle
+    Guest->>API: /ws + STOMP CONNECT (JWT) + SUB /topic/room/K7M2P9 and /user/queue/battle
     Guest->>API: STOMP SEND /app/room/K7M2P9/ready {"ready":true}
     API-->>Host: /topic/room/K7M2P9 READY_CHANGED
     API-->>Guest: /topic/room/K7M2P9 READY_CHANGED
 
-    Host->>API: STOMP SEND /app/room/K7M2P9/start
-    Note over API: synchronized(lockFor("K7M2P9")) + TransactionTemplate:<br/>snapshot BattleQuestion rows & set IN_PROGRESS + matchDeadline -> scheduleMatchTimeout
-    API-->>Host: /topic/room/K7M2P9 MATCH_STARTED -> Host calls joinRoom (loads spoiler-free questions[])
-    API-->>Guest: /topic/room/K7M2P9 MATCH_STARTED -> Guest calls joinRoom (loads spoiler-free questions[])
+    Host->>API: STOMP SEND /app/room/K7M2P9/start {"excludeQuestionIds":[...]}
+    Note over Host,Guest: Both screens show 3 -> 2 -> 1 MatchCountdownOverlay while start and join run
+    Note over API: synchronized lockFor -> TransactionTemplate: snapshot questions + set IN_PROGRESS + deadline -> scheduleMatchTimeout
+    API-->>Host: /topic/room/K7M2P9 MATCH_STARTED -> joinRoom fetches spoiler-free questions[]
+    API-->>Guest: /topic/room/K7M2P9 MATCH_STARTED -> joinRoom fetches spoiler-free questions[]
 
-    Note over Host: Host toggles options A-D freely locally (0ms, zero auto-lock!)
-    Host->>API: POST /api/battle/rooms/K7M2P9/next {"selectedOption":"B"} (Background queue locks Q1 while UI jumps to Q2 at 0ms!)
-    API-->>Guest: /topic/room/K7M2P9 PROGRESS_UPDATED (Host answered 1/2, live scores masked as 0)
+    Note over Host: Toggles options A-D locally at 0ms (no auto-lock)
+    Host->>API: POST /api/battle/rooms/K7M2P9/next {"selectedOption":"B"} (queued async while UI jumps to Q2)
+    API-->>Guest: /topic/room/K7M2P9 PROGRESS_UPDATED (Host 1/2 answered, live scores masked as 0)
 
-    Guest->>API: POST /api/battle/rooms/K7M2P9/next {"selectedOption":"A"} (Self-paced: each player advances on Next!)
-    Note over API: When every connected player clicks Next past the last question<br/>(OR continuous matchDeadline runs out), finalizeMatch unlocks scores & review[]
-    API-->>Host: /topic/room/K7M2P9 MATCH_COMPLETED (+100 pts/correct + unlocked review[])
-    API-->>Guest: /topic/room/K7M2P9 MATCH_COMPLETED (+100 pts/correct + unlocked review[])
+    Guest->>API: POST /api/battle/rooms/K7M2P9/next {"selectedOption":"A"}
+    Note over API: All connected players finished OR continuous matchDeadline expired -> finalizeMatch ranks and unlocks
+    API-->>Host: /topic/room/K7M2P9 MATCH_COMPLETED (+100 pts/correct and unlocked review[])
+    API-->>Guest: /topic/room/K7M2P9 MATCH_COMPLETED (+100 pts/correct and unlocked review[])
 ```
-
-> **Scoring & Tie-Breaker Rules (No Speed Bonus, Masked Live Until End):**
-> - Right answers award a flat **`100` points** each (`0` pts for wrong or unanswered questions); while `IN_PROGRESS`, live `score` and `correctAnswers` stay `0` and right answers/explanations stay hidden so players focus at their own pace without spoilers.
-> - Ties break in 3 levels: `score DESC` → `totalResponseTimeMs ASC` (faster cumulative response time wins) → `joinedAt ASC`.
-> - Clicking **`Next`** moves **only you** to the next question; the whole-battle timer (`durationSeconds` from `30s` up to `30m`) never pauses, and if it hits `0`, scores finalize automatically for every player regardless of how many questions they reached.
 
 ---
 
-## 9. Study Roadmap for Docs 01–06
+## 10. Complete Spring Boot & Java Annotation Cheat Sheet + Roadmap
 
-| Next Guide | What It Covers Line-by-Line |
-|---|---|
-| **[01-ARCHITECTURE-AND-FLOW.md](01-ARCHITECTURE-AND-FLOW.md)** | `build.gradle`, `application*.properties`, `SecurityConfig`, `JwtService`, `WebSocketConfig`, `DataInitializer` seeding, CSV upload pipeline, `GlobalExceptionHandler` |
-| **[02-DATABASE-ERD.md](02-DATABASE-ERD.md)** | Visual 9-table ERD, Snapshot Pattern, all 9 JPA entities, all 8 repositories, SQL execution traces |
-| **[03-API-AND-WEBSOCKET-REFERENCE.md](03-API-AND-WEBSOCKET-REFERENCE.md)** | All 8 controllers, real JSON payloads, all 26 DTO records, Battle State Machine, all 7 service files (`6` `@Service` beans + `PasswordPolicy`) |
-| **[04-FRONTEND-AND-REALTIME-GUIDE.md](04-FRONTEND-AND-REALTIME-GUIDE.md)** | TypeScript from zero, React startup, Tailwind v4 dark/light theme, `AuthContext`, `api.ts`, `useBattleSocket.ts`, `useQuizControls.ts`, all 6 pages |
-| **[05-DEPLOYMENT-GUIDE.md](05-DEPLOYMENT-GUIDE.md)** | Local setup, `backend/Dockerfile`, `.dockerignore`, `.env.example`, all 16 test suites (`87` tests), Vercel + Render/Railway + Neon hosting, troubleshooting |
-| **[06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md](06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md)** | Step-by-step Practice & Battle WebSocket deep dive, per-room locks, timers, 2-player & 4-player live examples |
+| Category | Annotation | Plain Technical Behavior | Where Used |
+|---|---|---|---|
+| **Boot & Beans** | `@SpringBootApplication`, `@EnableScheduling` | Starts component scanning, auto-configuration, and periodic `@Scheduled` background sweeps | [QuizRoyaleApplication.java](../backend/src/main/java/com/quizroyale/quiz_royale/QuizRoyaleApplication.java) |
+| | `@Configuration`, `@Bean` | Factory classes registering framework objects (`SecurityFilterChain`, `PasswordEncoder`, `CommandLineRunner`, `BeanPostProcessor`) | `config/` |
+| | `@Value("${key:default}")` | Binds property or OS env vars (missing required properties without `:default` fail fast at startup) | `SecurityConfig`, `JwtService`, `WebSocketConfig`, `BattleService`, `DataInitializer` |
+| | `@Scheduled`, `@EventListener`, `@PreDestroy` | Timed DB cleanup (`fixedDelayString`), STOMP connect/disconnect listeners, graceful scheduler shutdown | `PracticeService`, `BattleService` |
+| **HTTP MVC** | `@RestController`, `@RequestMapping`, `@Get/@Post/@Put/@DeleteMapping` | Handles HTTP verbs and serializes return values straight to JSON via Jackson 3 (`tools.jackson...`) | 6 HTTP controllers |
+| | `@PathVariable`, `@RequestParam`, `@RequestBody`, `@Valid`, `@AuthenticationPrincipal` | Binds URL pieces, query/file parts, validated JSON DTOs, and current authenticated `User` | 6 HTTP controllers |
+| **Errors** | `@RestControllerAdvice`, `@ExceptionHandler` | Intercepts exceptions across all REST endpoints returning unified JSON errors | [GlobalExceptionHandler.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/GlobalExceptionHandler.java) |
+| **WebSocket** | `@EnableWebSocketMessageBroker`, `@Controller`, `@MessageMapping`, `@DestinationVariable`, `@Payload`, `@SendTo`, `@SendToUser`, `@MessageExceptionHandler` | Configures `/ws` + STOMP routes and maps `/app/...` frames and errors cleanly | `WebSocketConfig`, `BattleWebSocketController`, `WebSocketPingController` |
+| **JPA / SQL** | `@Entity`, `@Table`, `@Id`, `@GeneratedValue`, `@Column`, `@Enumerated`, `@ManyToOne`, `@OneToMany`, `@OrderBy`, `@UniqueConstraint`, `@EntityGraph`, `@Query`, `@Modifying`, `@Transactional` | Maps objects to SQL tables, defines lazy relations, prevents N+1 queries, enforces DB uniqueness, and scopes atomic commits | `entities/`, `repositories/`, `services/` |
+
+### Study Next (Docs `01` through `06`)
+- **[01 — Backend Architecture, Line-by-Line Config, Security & CSV Import](01-ARCHITECTURE-AND-FLOW.md)**
+- **[02 — Database Schema, All 9 Entities & All 8 Repositories](02-DATABASE-ERD.md)**
+- **[03 — Complete REST API, STOMP Channels, 27 DTOs & All 7 Services](03-API-AND-WEBSOCKET-REFERENCE.md)**
+- **[04 — Frontend TypeScript Course & Every UI Component/Page](04-FRONTEND-AND-REALTIME-GUIDE.md)**
+- **[05 — Testing Suite (`91` Tests), Docker & Production Cloud Deployment](05-DEPLOYMENT-GUIDE.md)**
+- **[06 — Real-Time Practice & Battle Concurrency Deep Dive](06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md)**
