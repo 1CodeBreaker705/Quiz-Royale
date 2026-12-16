@@ -170,11 +170,25 @@ When you run `.\gradlew.bat bootRun` (dev) or `java -jar app.jar` (Docker), Spri
 
 **How Our Two Classes Fix It Cleanly:**
 1. **`PostgresUrlNormalizer.normalize(rawUrl)` ([Lines 32–78](../backend/src/main/java/com/quizroyale/quiz_royale/config/PostgresUrlNormalizer.java#L32-L78)):**
+   ```java
+   // PostgresUrlNormalizer.java (Lines 54-77)
+   String afterScheme = trimmed.substring(authorityStart);
+   int pathStart = findAuthorityEnd(afterScheme);
+   String authority = afterScheme.substring(0, pathStart);
+   String suffix = afterScheme.substring(pathStart);
+
+   int atIndex = authority.lastIndexOf('@'); // lastIndexOf preserves '@' characters inside passwords!
+   if (atIndex < 0) {
+       return new NormalizedJdbcUrl(JDBC_POSTGRES_PREFIX + authority + suffix, null, null);
+   }
+   String userInfo = authority.substring(0, atIndex);
+   String hostAndPort = authority.substring(atIndex + 1);
+   // Splits user:pass on first ':', decodes %XX bytes via custom percentDecode (keeps literal '+' intact)
+   return new NormalizedJdbcUrl(JDBC_POSTGRES_PREFIX + hostAndPort + suffix, username, password);
+   ```
    - Ignores non-PostgreSQL strings (`jdbc:h2:...` returned untouched).
    - Recognizes `jdbc:postgresql://`, `postgresql://`, and `postgres://` case-insensitively (`Lines 42–52`).
-   - Splits `authority` (`afterScheme.substring(0, pathStart)`) at `lastIndexOf('@')` (`Lines 55–59` — note `lastIndexOf('@')` handles passwords that themselves contain `@`!).
-   - Reconstructs clean `jdbc:postgresql://hostAndPort + suffix` and extracts `username` and `password` decoded via custom `percentDecode(...)` (`Lines 103–124`).
-   - **Why custom `percentDecode` instead of `java.net.URLDecoder.decode`?** `URLDecoder` follows HTML form rules and corrupts literal `+` characters inside passwords into spaces! Our byte-level `%XX` decoder preserves `+` intact.
+   - **Why custom `percentDecode` instead of `java.net.URLDecoder.decode` (`Lines 103–124`)?** `URLDecoder` follows HTML form rules and corrupts literal `+` characters inside passwords into spaces. Byte-level `%XX` decoding preserves `+` intact.
 2. **`DatabaseUrlConfig.dataSourceUrlNormalizingPostProcessor(Environment)` ([Lines 23–79](../backend/src/main/java/com/quizroyale/quiz_royale/config/DatabaseUrlConfig.java#L23-L79)):**
    - Uses a `static @Bean BeanPostProcessor` running **after** Spring binds `@ConfigurationProperties` onto `DataSourceProperties` and **before** HikariCP opens any database socket.
    - Replaces `properties.setUrl(normalized.jdbcUrl())` cleanly without logging passwords.
@@ -263,8 +277,27 @@ sequenceDiagram
   - `setApplicationDestinationPrefixes("/app")` (`Line 59`): Routes client `SEND` frames prefixed `/app/...` to `@MessageMapping` controller methods.
   - `setUserDestinationPrefix("/user")` (`Line 61`): Resolves `/user/queue/...` destinations per authenticated `Principal.getName()` via `SimpMessagingTemplate.convertAndSendToUser`.
 - **`configureClientInboundChannel` & `JwtStompAuthInterceptor` (`Lines 64–115`):**
-  - **Critical Line `77` (`MessageHeaderAccessor.getAccessor` vs `.wrap`):** Calling `StompHeaderAccessor.wrap(message)` creates a shallow **detached copy**, discarding `accessor.setUser(authToken)` cleanly when Spring dispatches subsequent frames! Calling **`MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class)`** retrieves and modifies the live mutable message header accessor directly so authentication persists across every `SEND`, `SUBSCRIBE`, and `DISCONNECT`.
-  - **`CONNECT` (`Lines 82–105`):** Requires `Authorization: Bearer <jwt>`, validates token via `jwtService`, loads `User`, builds `UsernamePasswordAuthenticationToken(user, null, [ROLE_...])`, and sets `accessor.setUser(authToken)` (throws `MessageDeliveryException` on failure).
+  ```java
+  // WebSocketConfig.java (Lines 76-113)
+  StompHeaderAccessor accessor = MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class);
+  if (StompCommand.CONNECT.equals(accessor.getCommand())) {
+      String token = authHeader.substring(7);
+      String username = jwtService.extractUsernameIfValid(token);
+      User user = userRepository.findByUsername(username).orElse(null);
+      // ...null checks throw MessageDeliveryException...
+      UsernamePasswordAuthenticationToken authToken = new UsernamePasswordAuthenticationToken(
+              user, null, Collections.singletonList(new SimpleGrantedAuthority("ROLE_" + user.getRole().name()))
+      );
+      accessor.setUser(authToken);
+  } else if (StompCommand.SEND.equals(accessor.getCommand())
+          || StompCommand.SUBSCRIBE.equals(accessor.getCommand())) {
+      if (accessor.getUser() == null) {
+          throw new MessageDeliveryException(message, "Unauthenticated STOMP session");
+      }
+  }
+  ```
+  - **Critical Line `77` (`MessageHeaderAccessor.getAccessor` vs `.wrap`):** Calling `StompHeaderAccessor.wrap(message)` creates a shallow **detached copy**, discarding `accessor.setUser(authToken)` when Spring dispatches subsequent frames. Calling **`MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class)`** modifies the live mutable message header accessor directly so authentication persists across every `SEND`, `SUBSCRIBE`, and `DISCONNECT`.
+  - **`CONNECT` (`Lines 82–105`):** Requires `Authorization: Bearer JWT`, validates token via `jwtService`, loads `User`, builds `UsernamePasswordAuthenticationToken`, and calls `accessor.setUser(authToken)`.
   - **`SEND` / `SUBSCRIBE` (`Lines 106–111`):** Rejects unauthenticated frames immediately (`"Unauthenticated STOMP session"`).
 
 ---
@@ -313,7 +346,7 @@ flowchart LR
 ### 9.2 [QuestionImportService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/question/QuestionImportService.java#L1-L293)
 - **UTF-8 BOM Stripping (`Lines 70–72`):** Strips Excel's invisible `\uFEFF` byte-order mark before header validation (`Lines 165–180`).
 - **O(1) Bulk Duplicate Detection (`Line 60`):** Calls `findAllLowercaseQuestionTexts()` once into a `HashSet<String>` — validating `1,000` rows in memory in milliseconds instead of running `1,000` individual `SELECT` queries.
-- **Custom State-Machine `parseCsvLine` (`Lines 255–292`) vs. `line.split(",")`:** Standard `String.split(",")` corrupts fields containing commas (`"Atomicity, Consistency"`) or escaped quotes (`""ACID""`). `parseCsvLine` tracks `inQuotes` character by character, preserving internal commas, unescaping `"" -> "`, and returning `null` (`"Malformed CSV quotes"`) if quotes remain unclosed!
+- **Custom State-Machine `parseCsvLine` (`Lines 255–292`) vs. `line.split(",")`:** Standard `String.split(",")` corrupts fields containing commas (`"Atomicity, Consistency"`) or escaped quotes (`""ACID""`). `parseCsvLine` walks character-by-character toggling `inQuotes` (`""` inside quotes appends a literal `"`; unquoted `,` splits fields; leaving `inQuotes == true` returns `null` for `"Malformed CSV quotes"`).
 - **Category Alias Mapping (`Lines 213–241`):** Accepts `"C++"`/`"C_PLUS_PLUS"` (`CPP`), `"OS"` (`OPERATING_SYSTEMS`), `"OOP"`/`"OBJECT_ORIENTED_PROGRAMMING"` (`OOPS`), `"CN"`/`"NETWORKS"`/`"NETWORKING"` (`COMPUTER_NETWORKS`), `"SYS_DESIGN"`/`"SYSTEMS_DESIGN"` (`SYSTEM_DESIGN`), and `"DB"`/`"DATABASE"`/`"DATABASES"` (`DBMS`). Invalid rows are logged into `invalidRows` while valid rows batch-commit via `saveAll` (`Lines 158–160`).
 
 ---
