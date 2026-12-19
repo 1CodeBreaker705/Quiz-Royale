@@ -1,23 +1,25 @@
-# 02 — Database Schema, All 9 JPA Entities, All 8 Repositories & SQL Traces
+# 02 — Database Tables, Entities, Repositories & SQL Steps
 
-> **What this guide covers:** Complete relational database architecture (`erDiagram`), why Quiz Royale chose **PostgreSQL + JPA/Hibernate + HikariCP** over raw JDBC or NoSQL, every single column and constraint across all **9 `@Entity` classes**, every custom JPQL/`@EntityGraph` query across all **8 Repository interfaces**, the **Snapshot Pattern**, automatic DB hygiene vs. `24h` JWT expiry, and real step-by-step SQL traces. Zero analogies anywhere.
+> **What this guide covers:** Every table in Quiz Royale's database (**9 tables**), why questions are copied into each match, every query interface (**8 repositories**), how old matches clean themselves up, and what SQL runs during a game.
+>
+> Written in short, plain sentences with **no analogies**. Previous: [01 — Backend Architecture & Startup](./01-ARCHITECTURE-AND-FLOW.md) · Next: [03 — API & WebSocket Reference](./03-API-AND-WEBSOCKET-REFERENCE.md)
 
 ---
 
 ## Table of Contents
 
-1. [Complete Entity-Relationship Diagram (All 9 Tables)](#1-complete-entity-relationship-diagram-all-9-tables)
-2. [Technology Choices: JPA/Hibernate + PostgreSQL vs. Alternatives](#2-technology-choices-jpahibernate--postgresql-vs-alternatives)
-3. [JPA Annotations & Mapping Mechanics Explained](#3-jpa-annotations--mapping-mechanics-explained)
-4. [The Snapshot Pattern (`source_question_id` Without FK Constraints)](#4-the-snapshot-pattern-source_question_id-without-fk-constraints)
-5. [Every Entity Class Inspected Column-by-Column (All 9 Entities)](#5-every-entity-class-inspected-column-by-column-all-9-entities)
-6. [Every Repository Interface & Custom Query (All 8 Repositories)](#6-every-repository-interface--custom-query-all-8-repositories)
-7. [Storage Hygiene: Auto-Cleanup Rules vs. `24h` Session Lifetime](#7-storage-hygiene-auto-cleanup-rules-vs-24h-session-lifetime)
-8. [Worked SQL Execution Traces (Battle, Practice & Bulk CSV Import)](#8-worked-sql-execution-traces-battle-practice--bulk-csv-import)
+1. [All 9 Tables and How They Link Together](#1-all-9-tables-and-how-they-link-together)
+2. [Why We Chose PostgreSQL + JPA (and Not Alternatives)](#2-why-we-chose-postgresql--jpa-and-not-alternatives)
+3. [Common JPA Annotations in Plain Words](#3-common-jpa-annotations-in-plain-words)
+4. [Why Questions Are Copied Into Each Match (Snapshot Pattern)](#4-why-questions-are-copied-into-each-match-snapshot-pattern)
+5. [Every Table Listed Column by Column (All 9 Entities)](#5-every-table-listed-column-by-column-all-9-entities)
+6. [Every Query Interface (All 8 Repositories)](#6-every-query-interface-all-8-repositories)
+7. [Automatic Cleanup Rules (Keeping the Database Small)](#7-automatic-cleanup-rules-keeping-the-database-small)
+8. [Step-by-Step SQL During Play & CSV Import](#8-step-by-step-sql-during-play--csv-import)
 
 ---
 
-## 1. Complete Entity-Relationship Diagram (All 9 Tables)
+## 1. All 9 Tables and How They Link Together
 
 ```mermaid
 erDiagram
@@ -156,147 +158,147 @@ erDiagram
 
     users ||--o{ practice_sessions : "plays"
     users ||--o{ user_category_stats : "tracks"
-    practice_sessions ||--o{ practice_questions : "snapshots"
+    practice_sessions ||--o{ practice_questions : "copies"
 
     users ||--o{ battle_rooms : "hosts"
-    battle_rooms ||--o{ battle_participants : "contains"
+    battle_rooms ||--o{ battle_participants : "has"
     users ||--o{ battle_participants : "joins"
-    battle_rooms ||--o{ battle_questions : "snapshots"
-    battle_questions ||--o{ battle_answers : "receives"
-    battle_participants ||--o{ battle_answers : "submits"
+    battle_rooms ||--o{ battle_questions : "copies"
+    battle_questions ||--o{ battle_answers : "gets"
+    battle_participants ||--o{ battle_answers : "saves"
 ```
 
 ---
 
-## 2. Technology Choices: JPA/Hibernate + PostgreSQL vs. Alternatives
+## 2. Why We Chose PostgreSQL + JPA (and Not Alternatives)
 
-| Choice Used | Why Used in Quiz Royale | Why Not the Alternative |
+| Choice Used | Why We Used It | Why Not the Alternative |
 |---|---|---|
-| **PostgreSQL (Prod) + H2 (Dev)** | Same SQL relational schema (`@UniqueConstraint`, ACID commits, foreign keys) protects user accounts, battle answers (`battle_answers(battle_question_id, user_id)`), and stats identically across zero-install H2 tests and production Postgres | **NoSQL (MongoDB):** Lacks multi-table relational integrity guarantees cleanly across concurrent participant updates, room joins, and unique per-question answer constraints |
-| **Spring Data JPA + Hibernate** | Generates CRUD & derived SQL automatically across H2 + Postgres, manages parent-child cascades (`CascadeType.ALL + orphanRemoval`), handles optimistic dirty checking, and integrates cleanly with `TransactionTemplate` | **Raw JDBC `JdbcTemplate` / Manual SQL Strings:** Requires writing boilerplate `ResultSet` row mappers and vendor-specific SQL `CREATE TABLE` DDL manually for all 9 tables |
-| **HikariCP + `open-in-view=false`** | Reuses pooled DB connections in milliseconds and returns each connection immediately when `@Service` exits | **Default `open-in-view=true`:** Keeps connections open across HTTP JSON transmission, draining free-tier Postgres pools (~10–20 connections) and hiding N+1 lazy-loading bugs |
+| **PostgreSQL (online) + H2 (local)** | Both are standard SQL databases with strong unique rules and safe transactions. H2 needs zero install locally; PostgreSQL saves data safely in the cloud. | **MongoDB (NoSQL):** Harder to enforce strict cross-table rules like "one answer per player per question" and safe multi-row updates. |
+| **Spring Data JPA + Hibernate** | Turns Java classes into SQL tables automatically and works the same on both H2 and PostgreSQL. | **Writing raw SQL for everything:** Lots of repetitive code to create 9 tables and copy every result column back into Java objects. |
+| **HikariCP + `open-in-view=false`** | Reuses database connections quickly and returns each connection as soon as the service finishes. | **Default `open-in-view=true`:** Keeps connections busy while sending slow replies over the internet, which quickly fills up free cloud databases. |
 
 ---
 
-## 3. JPA Annotations & Mapping Mechanics Explained
+## 3. Common JPA Annotations in Plain Words
 
-| JPA Annotation / Feature | Technical Effect in SQL / Hibernate | Exact Purpose in Quiz Royale |
-|---|---|---|
-| `@Id` + `@GeneratedValue(strategy = GenerationType.IDENTITY)` | Delegates `BIGINT` auto-increment PK assignment (`1, 2, 3...`) to SQL `IDENTITY` sequence columns | Works uniformly in both H2 and PostgreSQL |
-| `@Enumerated(EnumType.STRING)` | Stores `"JAVA"`, `"WAITING"`, `"HARD"` strings instead of integer array ordinals (`0`, `1`, `2`) | Adding or reordering Java enum constants never scrambles existing saved database rows |
-| `@ManyToOne(fetch = FetchType.LAZY)` | Generates Foreign Key without issuing extra parent `SELECT`s until accessed inside an active transaction | Avoids loading full `User` records needlessly on every child query |
-| `@OneToMany(mappedBy = "...", cascade = ALL, orphanRemoval = true)` | Saves/deletes children alongside parents (`cascade = ALL`) and emits SQL `DELETE` if removed from the Java collection (`orphanRemoval`) | Removing a `WAITING` player from `BattleRoom.participants` deletes their DB row cleanly on commit |
-| Bidirectional Helpers (`addParticipant`, `removeParticipant`, `addQuestion`) | Sets **both** `list.add(child)` and `child.setParent(this)` | Since `mappedBy` declares the child entity owns the FK column, omitting `child.setParent(this)` saves `null` FK or breaks `orphanRemoval` |
-| `@OrderBy("...")` | Emits SQL `ORDER BY` on collection load | Orders `questions` by `question_order ASC` and lobby players by `joined_at ASC, id ASC` |
-| `@UniqueConstraint(columnNames = {...})` | Database-level `UNIQUE` index rejecting simultaneous duplicate inserts cleanly | Enforces at most 1 answer per `(battle_question_id, user_id)` even under race conditions |
+| Annotation | What It Does |
+|---|---|
+| `@Id` + `@GeneratedValue(IDENTITY)` | Database automatically gives each new row an ID (`1`, `2`, `3`...). |
+| `@Enumerated(EnumType.STRING)` | Saves enum names as text (`"JAVA"`, `"HARD"`) instead of numbers (`0`, `1`). Reordering enum values later will not corrupt old rows. |
+| `@ManyToOne(fetch = FetchType.LAZY)` | Adds a foreign-key link without loading the full parent row unless code actually asks for it. |
+| `@OneToMany(cascade = ALL, orphanRemoval = true)` | Deleting a parent deletes its child rows automatically. Removing a child from the Java list also deletes that row in SQL. |
+| Helper methods (`addParticipant`, `removeParticipant`, `addQuestion`) | Updates both the parent list and the child's parent pointer so the foreign key saves cleanly. |
+| `@OrderBy("...")` | Always loads lists in a predictable order (`question_order` or `joined_at`). |
+| `@UniqueConstraint` | Makes the database itself block duplicate rows (for example, the same player answering one question twice). |
 
 ---
 
-## 4. The Snapshot Pattern (`source_question_id` Without FK Constraints)
+## 4. Why Questions Are Copied Into Each Match (Snapshot Pattern)
 
 ```mermaid
 flowchart LR
-    Q["Master Catalog: questions (#42)"] -. "Copied on Start (no FK link)" .-> PQ["practice_questions (source_question_id = 42)"]
-    Q -. "Copied on Start (no FK link)" .-> BQ["battle_questions (source_question_id = 42)"]
-    ADM["Admin PUT / DELETE /api/admin/questions/42"] --> Q
+    Q["questions table (#42)"] -. "Copied when match starts (no FK link)" .-> PQ["practice_questions (source_question_id = 42)"]
+    Q -. "Copied when match starts (no FK link)" .-> BQ["battle_questions (source_question_id = 42)"]
+    ADM["Admin edits or deletes #42"] --> Q
 ```
 
-When a Practice session or Battle match starts, [PracticeQuestion.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/practice/PracticeQuestion.java#L27-L28) and [BattleQuestion.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/battle/BattleQuestion.java#L25-L26) copy the prompt, options `A–D`, `correctOption`, `explanation`, `category`, and `difficulty` directly into child snapshot rows while storing `source_question_id` as a plain `BIGINT NOT NULL` with **zero Foreign Key constraint**.
+When a Practice drill or Battle starts, [PracticeQuestion.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/practice/PracticeQuestion.java#L27-L28) and [BattleQuestion.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/battle/BattleQuestion.java#L25-L26) copy the prompt, options `A–D`, right answer, explanation, category, and difficulty into their own table. `source_question_id` is saved as a plain number with **no foreign key** to `questions`.
 
-- **Why not a Foreign Key `REFERENCES questions(id)`?** If an admin edits question #42 (`PUT`) or hard-deletes it (`DELETE`), a Foreign Key either fails with a constraint violation (`500`) or mutates answers/explanations mid-match and in post-match reviews.
-- **Why not a soft-delete `deleted = true` column?** Soft-deletes clutter every catalog query and still fail to protect active matches if an admin edits typo/answer text on a live question! Snapshots isolate gameplay history cleanly (`PracticeIntegrationTest` verifies hard deletion leaves active/completed reviews completely intact!).
+- **Why not link directly to `questions` with a foreign key?** Editing a question would rewrite active or finished reviews. Deleting a question would fail with a SQL error.
+- **Why not add a `deleted = true` column instead?** That still lets edits change past games and clutters every query with `WHERE deleted = false`. Copying keeps game history completely separate from admin edits (`PracticeIntegrationTest` tests this!).
 
 ---
 
-## 5. Every Entity Class Inspected Column-by-Column (All 9 Entities)
+## 5. Every Table Listed Column by Column (All 9 Entities)
 
 ### 5.1 [User.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/user/User.java#L1-L85) (`users`)
-Implements **`java.security.Principal`** (`getName()` returns `username`, `Lines 45–46`) so controllers receive one unified user object over HTTP (`@AuthenticationPrincipal User`) and STOMP (`Principal`).
-- `id` (`BIGINT PK`), `username` (`VARCHAR(50) UNIQUE NOT NULL`), `email` (`VARCHAR(100) UNIQUE NOT NULL`), `password` (`VARCHAR(255) NOT NULL` BCrypt hash), `role` (`Role`: `PLAYER` | `ADMIN`), `created_at` (`@CreationTimestamp`, `updatable = false`).
+Implements `java.security.Principal` (`getName()` returns `username`, `Lines 45–46`) so HTTP and WebSocket code share one user class.
+- `id` (`PK`), `username` (`UNIQUE`, max `50`), `email` (`UNIQUE`, max `100`), `password` (BCrypt hash, max `255`), `role` (`PLAYER` or `ADMIN`), `created_at` (never changes).
 
 ### 5.2 [Question.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/question/Question.java#L1-L156) (`questions`)
-- `id` (`PK`), `question_text` (`TEXT NOT NULL`), `option_a`..`option_d` (`VARCHAR(500) NOT NULL`), `correct_option` (`OptionChoice`: `A|B|C|D`, `length = 1`), `explanation` (`TEXT NOT NULL`), `category` (`Category`: `9` subjects, `length = 30`), `difficulty` (`Difficulty`: `EASY|MEDIUM|HARD`, `length = 10`), `created_at` (`updatable = false`), `updated_at` (`@UpdateTimestamp`).
+- `id` (`PK`), `question_text` (`TEXT`), `option_a`..`option_d` (max `500`), `correct_option` (`A|B|C|D`), `explanation` (`TEXT`), `category` (`9` CS subjects), `difficulty` (`EASY|MEDIUM|HARD`), `created_at`, `updated_at`.
 
 ### 5.3 [PracticeSession.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/practice/PracticeSession.java#L1-L167) (`practice_sessions`)
-- `id` (`PK`), `user_id` (`FK -> users.id`, `LAZY`), `category` (nullable for Mixed), `difficulty` (nullable for All Levels), `mode` (`PracticeMode`: `TIMED | UNTIMED`), `status` (`PracticeStatus`: `IN_PROGRESS | COMPLETED`), `duration_seconds` (nullable `Integer`), `total_questions`, `current_question_index`, `score`, `started_at` (`Instant`), `session_deadline` (`Instant`), `created_at` (`@CreationTimestamp`, `updatable = false`), `completed_at` (`Instant`).
-- `@OneToMany(mappedBy = "session", cascade = CascadeType.ALL, orphanRemoval = true)` `@OrderBy("questionOrder ASC")` `questions` (`Lines 66–68`).
+- `id` (`PK`), `user_id` (`FK -> users`), `category` (nullable for Mixed), `difficulty` (nullable for All Levels), `mode` (`TIMED | UNTIMED`), `status` (`IN_PROGRESS | COMPLETED`), `duration_seconds` (nullable), `total_questions`, `current_question_index`, `score`, `started_at`, `session_deadline`, `created_at`, `completed_at`.
+- Holds the ordered list `questions` (`@OneToMany`, `cascade = ALL`, `orphanRemoval = true`, ordered by `questionOrder ASC`).
 
 ### 5.4 [PracticeQuestion.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/practice/PracticeQuestion.java#L1-L163) (`practice_questions`)
-- `id` (`PK`), `session_id` (`FK -> practice_sessions.id`), `question_order`, `source_question_id` (`BIGINT NOT NULL`, no FK), copied snapshot columns (`question_text`..`difficulty`), plus attempt state (`selected_option`, `answered`, `correct`, `timed_out`, `answered_at`).
+- `id` (`PK`), `session_id` (`FK -> practice_sessions`), `question_order`, `source_question_id` (plain number, no FK), copied text/options/answer/explanation/category/difficulty, plus the player's attempt (`selected_option`, `answered`, `correct`, `timed_out`, `answered_at`).
 
 ### 5.5 [UserCategoryStats.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/practice/UserCategoryStats.java#L1-L67) (`user_category_stats`)
-- `@UniqueConstraint(columnNames = {"user_id", "category"})` enforces exactly one cumulative mastery row per user per subject.
-- `id` (`PK`), `user_id` (`FK`), `category` (`length = 30`), `answered_count`, `correct_count`, plus `recordAttempt(boolean isCorrect)` (`Lines 41–46`). Never wiped by session cleanup!
+- One unique row per `(user_id, category)`.
+- Columns: `id` (`PK`), `user_id` (`FK`), `category`, `answered_count`, `correct_count`.
+- Method `recordAttempt(isCorrect)` (`Lines 41–46`) updates totals. These rows are **never auto-deleted**.
 
 ### 5.6 [BattleRoom.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/battle/BattleRoom.java#L1-L172) (`battle_rooms`)
-- `id` (`PK`), `room_code` (`VARCHAR(8) UNIQUE NOT NULL` — stores 6-char codes avoiding `0/O/1/I`, leaving width 8 if extended later without DDL schema changes), `host_user_id` (`FK`), nullable `category` & `difficulty`, `question_count` (`1–50`), `duration_seconds` (`5–1800`), `max_players` (`2–8`), `status` (`RoomStatus`: `WAITING | IN_PROGRESS | COMPLETED | CANCELLED`), `match_deadline` (`Instant`), `created_at`, `started_at`, `completed_at`.
-- `@OneToMany` `participants` (`@OrderBy("joinedAt ASC, id ASC")`) and `questions` (`@OrderBy("questionOrder ASC")`), with two-way `addParticipant`, `removeParticipant`, and `addQuestion` helpers (`Lines 91–104`).
+- `id` (`PK`), `room_code` (`UNIQUE`, max `8` — stores `6`-char codes without `0/O/1/I`), `host_user_id` (`FK`), nullable `category` and `difficulty`, `question_count` (`1–50`), `duration_seconds` (`5–1800`), `max_players` (`2–8`), `status` (`WAITING | IN_PROGRESS | COMPLETED | CANCELLED`), `match_deadline`, `created_at`, `started_at`, `completed_at`.
+- Holds `participants` (ordered by `joinedAt ASC, id ASC`) and `questions` (ordered by `questionOrder ASC`), with `addParticipant`, `removeParticipant`, and `addQuestion` helpers (`Lines 91–104`).
 
 ### 5.7 [BattleParticipant.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/battle/BattleParticipant.java#L1-L145) (`battle_participants`)
-- `@UniqueConstraint(columnNames = {"room_id", "user_id"})` prevents duplicate participant rows if a player clicks join twice concurrently.
-- Tracks identity (`room_id`, `user_id`, `is_host`, `is_ready`), network presence (`is_connected`, `disconnected_at`), independent progress (`current_question_index`, `question_started_at`, `answered_count`, `is_finished`), scoring & tie-breakers (`score`, `correct_answers`, `total_response_time_ms`, `final_rank`), and `joined_at`.
+- One unique row per `(room_id, user_id)` so clicking Join twice cannot add a player twice.
+- Tracks lobby flags (`is_host`, `is_ready`), connection (`is_connected`, `disconnected_at`), progress (`current_question_index`, `question_started_at`, `answered_count`, `is_finished`), results (`score`, `correct_answers`, `total_response_time_ms`, `final_rank`), and `joined_at`.
 
 ### 5.8 [BattleQuestion.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/battle/BattleQuestion.java#L1-L125) (`battle_questions`)
-- `id` (`PK`), `room_id` (`FK -> battle_rooms.id`), `question_order`, `source_question_id` (`BIGINT NOT NULL`, no FK), and copied immutable snapshot columns (`question_text`..`difficulty`).
+- `id` (`PK`), `room_id` (`FK -> battle_rooms`), `question_order`, `source_question_id` (plain number, no FK), and copied text/options/answer/explanation/category/difficulty.
 
 ### 5.9 [BattleAnswer.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/battle/BattleAnswer.java#L1-L103) (`battle_answers`)
-- `@UniqueConstraint(columnNames = {"battle_question_id", "user_id"})` guarantees atomically in SQL that one user records at most 1 answer per question.
-- `id` (`PK`), `battle_question_id` (`FK`), `participant_id` (`FK`), **`user_id` (`BIGINT NOT NULL`)**, `selected_option`, `is_correct`, `points_awarded` (`100` or `0`), `response_time_ms`, `submitted_at`.
-- **Why store `user_id` redundantly alongside `participant_id`?** Allows defining the compact `@UniqueConstraint(columnNames = {"battle_question_id", "user_id"})` directly on `battle_answers` and querying `existsByBattleQuestionIdAndUserId` & `findByBattleQuestionRoomIdAndUserId` without extra joins!
+- One unique row per `(battle_question_id, user_id)` so a player can only answer each question once.
+- Columns: `id` (`PK`), `battle_question_id` (`FK`), `participant_id` (`FK`), `user_id`, `selected_option`, `is_correct`, `points_awarded` (`100` or `0`), `response_time_ms`, `submitted_at`.
+- **Why keep `user_id` here too?** Makes it easy to set the unique rule directly on `(battle_question_id, user_id)` and load all of a player's answers in one simple query without extra table joins.
 
 ---
 
-## 6. Every Repository Interface & Custom Query (All 8 Repositories)
+## 6. Every Query Interface (All 8 Repositories)
 
-| Repository & Source | Methods Defined | Why This Query Design Exists (Instead of Naive Alternatives) |
+| Repository | Key Methods | Why It Is Written This Way |
 |---|---|---|
-| **[UserRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/user/UserRepository.java#L1-L21)** | `findByEmail`, `findByUsername`, `findByUsernameOrEmail`, `existsByEmail`, `existsByUsername` | `findByUsernameOrEmail(identifier, identifier.toLowerCase())` supports login with either username or email in one `SELECT` |
-| **[QuestionRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/question/QuestionRepository.java#L1-L37)** | `existsByQuestionTextIgnoreCase`, `existsByQuestionTextIgnoreCaseAndIdNot`, `countByCategory`, `countGroupedByCategoryAndDifficulty()`, `findAllLowercaseQuestionTexts()`, 4 filtered `*OrderByIdDesc` methods | `countGroupedByCategoryAndDifficulty()` replaces `27` separate `COUNT(*)` calls with **1** SQL `GROUP BY`; `findAllLowercaseQuestionTexts()` loads existing texts once per CSV upload (`HashSet` deduplication in RAM instead of `1,000` per-row queries!) |
-| **[PracticeSessionRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/practice/PracticeSessionRepository.java#L1-L42)** | `@EntityGraph(attributePaths = {"user", "questions"}) findById`, `findByUserId`, `findByUserIdAndStatus`, `findStaleSessions(...)` | `@EntityGraph` prevents the **N+1 query bug** under `open-in-view=false`, loading `practice_sessions + users + practice_questions` in 1 joined SQL read instead of separate lazy fetches |
-| **[UserCategoryStatsRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/practice/UserCategoryStatsRepository.java#L1-L17)** | `findByUserIdAndCategory`, `findByUserId` | Fetches player accuracy stats across all 9 categories cleanly in 1 query |
-| **[BattleRoomRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/battle/BattleRoomRepository.java#L1-L60)** | `findByRoomCode`, `existsByRoomCode`, `findJoinableOrActiveRoomsForUser(...)`, `findRoomsByParticipantUserIdAndStatusIn(...)`, `findStaleRooms(...)` | `findJoinableOrActiveRoomsForUser` uses `DISTINCT` + `LEFT JOIN r.participants` so lobbies show open `WAITING` rooms plus active `IN_PROGRESS` matches the viewer already joined |
-| **[BattleParticipantRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/battle/BattleParticipantRepository.java#L1-L28)** | `findByRoomIdAndUserId`, `@Query JOIN FETCH bp.room r` `findActiveParticipationsByUsername(...)` | `JOIN FETCH bp.room r` prevents `LazyInitializationException` when WebSocket connect/disconnect listeners read `bp.getRoom().getRoomCode()` outside `@Transactional` |
-| **[BattleQuestionRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/battle/BattleQuestionRepository.java#L1-L13)** | `findByRoomIdAndQuestionOrder` | Resolves a player's current question row inside `submitAnswer` / `advanceQuestion` |
-| **[BattleAnswerRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/battle/BattleAnswerRepository.java#L1-L26)** | `existsByBattleQuestionIdAndUserId`, `findByBattleQuestionIdAndUserId`, `findByBattleQuestionRoomIdAndUserId`, `@Modifying DELETE` `deleteByRoomIds` | `findByBattleQuestionRoomIdAndUserId` loads all answers of a room viewer in 1 SQL `SELECT`; `deleteByRoomIds` removes foreign-keyed `battle_answers` rows before cascading room deletion! |
+| **[UserRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/user/UserRepository.java#L1-L21)** | `findByEmail`, `findByUsername`, `findByUsernameOrEmail`, `existsByEmail`, `existsByUsername` | Lets users log in with either their username or email in one query. |
+| **[QuestionRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/question/QuestionRepository.java#L1-L37)** | `existsByQuestionTextIgnoreCase`, `existsByQuestionTextIgnoreCaseAndIdNot`, `countGroupedByCategoryAndDifficulty()`, `findAllLowercaseQuestionTexts()`, 4 filtered `*OrderByIdDesc` methods | `GROUP BY` replaces `27` separate count queries with **1**. `findAllLowercaseQuestionTexts()` checks `1,000` CSV rows for duplicates in memory instead of `1,000` separate SQL queries. |
+| **[PracticeSessionRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/practice/PracticeSessionRepository.java#L1-L42)** | `@EntityGraph findById`, `findByUserId`, `findByUserIdAndStatus`, `findStaleSessions` | `@EntityGraph` loads the session, user, and questions together in **1** query so nothing crashes after `open-in-view=false` closes the DB connection. |
+| **[UserCategoryStatsRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/practice/UserCategoryStatsRepository.java#L1-L17)** | `findByUserIdAndCategory`, `findByUserId` | Loads all 9 subject accuracy rows in 1 query. |
+| **[BattleRoomRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/battle/BattleRoomRepository.java#L1-L60)** | `findByRoomCode`, `existsByRoomCode`, `findJoinableOrActiveRoomsForUser`, `findRoomsByParticipantUserIdAndStatusIn`, `findStaleRooms` | Lobby list shows all open `WAITING` rooms plus any `IN_PROGRESS` matches the user is already part of. |
+| **[BattleParticipantRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/battle/BattleParticipantRepository.java#L1-L28)** | `findByRoomIdAndUserId`, `findActiveParticipationsByUsername` (`JOIN FETCH bp.room`) | `JOIN FETCH` loads the room code right away so WebSocket disconnect listeners do not hit a lazy-loading error. |
+| **[BattleQuestionRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/battle/BattleQuestionRepository.java#L1-L13)** | `findByRoomIdAndQuestionOrder` | Gets the single question a player is currently answering. |
+| **[BattleAnswerRepository](../backend/src/main/java/com/quizroyale/quiz_royale/repositories/battle/BattleAnswerRepository.java#L1-L26)** | `existsByBattleQuestionIdAndUserId`, `findByBattleQuestionIdAndUserId`, `findByBattleQuestionRoomIdAndUserId`, `deleteByRoomIds` | Loads all of a player's answers in 1 query, and bulk-deletes `battle_answers` before deleting finished rooms. |
 
 ---
 
-## 7. Storage Hygiene: Auto-Cleanup Rules vs. `24h` Session Lifetime
+## 7. Automatic Cleanup Rules (Keeping the Database Small)
 
-Quiz Royale distinguishes **permanent cumulative mastery** from **temporary session/room snapshots** so cloud PostgreSQL free tiers do not accumulate dead gameplay rows — well ahead of the `24h` (`jwt.expiration-ms=86400000`) token expiration:
+Finished drills and old rooms take up space with no reason to keep them forever. Quiz Royale deletes temporary game rows automatically while keeping permanent accounts and accuracy stats:
 
-| Data Category | Tables | When Deleted Automatically | Preserved After Deletion? |
+| Data | Tables | When It Gets Deleted | Kept Forever? |
 |---|---|---|---|
-| **Master Question Catalog & Auth Accounts** | `questions`, `users` | Never auto-deleted | Permanent (`Admin` CRUD / CSV only) |
-| **Lifetime Practice Accuracy** | `user_category_stats` | Never auto-deleted | Permanent (`answered_count`, `correct_count` survive session deletion) |
-| **Temporary Solo Practice Snapshots** | `practice_sessions` -> `practice_questions` (cascade) | 1) On next `startSession` (deletes user's prior `COMPLETED` sessions); 2) Immediately on `POST /api/auth/logout` (`cleanupSessionsOnLogout`); 3) `@Scheduled cleanupStalePracticeSessions` every `15m` (`COMPLETED` > `60m`, `IN_PROGRESS` > `120m` or `sessionDeadline + 60m`) | No — ephemeral session rows clear cleanly within 1–2h max |
-| **Temporary Battle Room Snapshots** | `battle_answers`, then `battle_rooms` -> `battle_participants` + `battle_questions` (cascade) | 1) Immediately in `leaveRoom` / `handleUserLogout` (`POST /api/auth/logout`) when `0` connected viewers remain on `COMPLETED`/`CANCELLED` room; 2) `@Scheduled cleanupStaleBattleRooms` every `15m` (`COMPLETED`/`CANCELLED` > `30m`, `WAITING` > `120m`, expired `matchDeadline + 30m`). Note: `BattleService.deleteRooms` runs bulk JPQL `answerRepository.deleteByRoomIds(roomIds)` first because `battle_answers` holds FK constraints to both `battle_questions` and `battle_participants`. | No — cleared cleanly once players exit or TTL expires |
-| **Client Non-Repeat Tracking (`seenQuestionIds`)** | Browser `sessionStorage['qr_seen_questions_<userId>']` | Automatically freed by the browser whenever the user **closes the tab**, and explicitly cleared on **Sign out** or **>24h token expiry** (`clearSeenQuestionIds()`) | **`0` DB rows ever stored** (`excludeQuestionIds` is strictly ephemeral tab state!) |
+| **Accounts & Question Bank** | `users`, `questions` | Never auto-deleted | Yes |
+| **Practice Accuracy Totals** | `user_category_stats` | Never auto-deleted | Yes |
+| **Practice Sessions & Copies** | `practice_sessions`, `practice_questions` | 1) On starting a new drill (clears old `COMPLETED` runs); 2) On logout; 3) Every `15` min for `COMPLETED` > `60m` or `IN_PROGRESS` > `120m` | No |
+| **Battle Rooms, Copies & Answers** | `battle_answers`, `battle_rooms`, `battle_participants`, `battle_questions` | 1) On `leave` or logout when nobody is still viewing a `COMPLETED`/`CANCELLED` room; 2) Every `15` min for finished/cancelled > `30m`, `WAITING` > `120m`, or expired deadline + `30m`. `BattleService.deleteRooms` deletes `battle_answers` first because it links to both `battle_questions` and `battle_participants`. | No |
+| **Seen Question IDs** | Browser `sessionStorage` | Deleted automatically when closing the browser tab, logging out, or when the `24h` JWT expires. | **`0` database rows ever used** |
 
 ---
 
-## 8. Worked SQL Execution Traces (Battle, Practice & Bulk CSV Import)
+## 8. Step-by-Step SQL During Play & CSV Import
 
-### 8.1 Battle Next Question (`POST /api/battle/rooms/K7M2P9/next` `{"selectedOption":"B"}`)
-Inside `synchronized(lockFor("K7M2P9"))` -> `transactionTemplate.execute(...)`:
-1. `SELECT ... FROM battle_rooms WHERE room_code = 'K7M2P9'` (`findRoomOrThrow`) -> checks `IN_PROGRESS` and `now <= match_deadline`.
-2. `SELECT ... FROM battle_participants WHERE room_id = ? AND user_id = ?` -> loads caller's `current_question_index` and checks `!finished`.
-3. `SELECT ... FROM battle_questions WHERE room_id = ? AND question_order = ?` -> retrieves caller's active question snapshot.
-4. `SELECT ... FROM battle_answers WHERE battle_question_id = ? AND user_id = ?` (`existsByBattleQuestionIdAndUserId`) -> prevents duplicate submissions.
-5. **`INSERT INTO battle_answers (...)`** -> records `selected_option = 'B'`, `is_correct`, `points_awarded` (`100` or `0`), `response_time_ms`, `submitted_at`.
-6. **`UPDATE battle_participants SET score = ?, answered_count = ?, total_response_time_ms = ?, current_question_index = ?, question_started_at = ?`** -> advances **only the caller** (or sets `is_finished = true` on final question).
-7. Transaction **commits** before releasing `lockFor("K7M2P9")`; `publishEvents` broadcasts `PROGRESS_UPDATED` (or `MATCH_COMPLETED` if all connected players finished) afterward.
+### 8.1 Battle Next Question (`POST /api/battle/rooms/K7M2P9/next`)
+Inside the room lock and transaction:
+1. Read `battle_rooms` for `K7M2P9`. Check it is `IN_PROGRESS` and before `match_deadline`.
+2. Read `battle_participants` for this user. Check `!finished`.
+3. Read `battle_questions` for the player's current question number.
+4. Check `battle_answers` to make sure they did not already answer this question.
+5. **`INSERT INTO battle_answers`** (`selected_option`, `is_correct`, `points_awarded` = `100` or `0`, `response_time_ms`).
+6. **`UPDATE battle_participants`** (`score`, `answered_count`, `total_response_time_ms`, move index forward or set `is_finished = true`).
+7. Commit the database save **before** unlocking and sending `PROGRESS_UPDATED` (or `MATCH_COMPLETED`).
 
-### 8.2 Solo Practice Next Question (`POST /api/practice/5/next` `{"selectedOption":"B"}`)
-Inside `PracticeService.nextQuestion` (`@Transactional`):
-1. **`SELECT ... FROM practice_sessions ps LEFT JOIN FETCH users LEFT JOIN FETCH practice_questions WHERE ps.id = 5`** (`@EntityGraph findById`) -> checks ownership (`403` if mismatched user) and checks `session_deadline` if `TIMED`.
-2. **`UPDATE practice_questions SET answered = true, selected_option = 'B', correct = ?, timed_out = false, answered_at = ?`** + increments `practice_sessions.score` silently in DB if right (`score` stays `0` in `IN_PROGRESS` DTO JSON!).
-3. **`SELECT` then `UPDATE`/`INSERT user_category_stats`** -> increments cumulative subject `answered_count` / `correct_count`.
-4. Advances `current_question_index` (or marks `status = COMPLETED`, clears `session_deadline = null`, and unlocks full `review[]`).
+### 8.2 Solo Practice Next Question (`POST /api/practice/5/next`)
+1. Load `practice_sessions` #5 together with its user and questions (`@EntityGraph`). Check ownership and deadline.
+2. **`UPDATE practice_questions`** (`answered = true`, `selected_option`, `correct`) and add `1` to `practice_sessions.score` in the DB (still hidden as `0` in JSON while running).
+3. **`UPDATE` or `INSERT` `user_category_stats`** for that subject.
+4. Move to the next question, or mark `COMPLETED` and unlock `review[]`.
 
-### 8.3 Startup Seed & CSV Import (`QuestionImportService.importFromStream`)
-1. *(Startup Only)* `SELECT COUNT(*) FROM questions` -> skips immediately if `> 0`.
-2. Validates 9-column header (`questionText..difficulty`).
-3. **`SELECT LOWER(q.question_text) FROM questions q`** (`findAllLowercaseQuestionTexts`) -> builds one `HashSet<String>` in RAM.
-4. Parses every non-blank CSV line (`parseCsvLine`), collects duplicates in `skippedDuplicates` and bad rows in `invalidRows`.
-5. **`INSERT INTO questions (...)`** batch-saves all valid non-duplicate questions via `questionRepository.saveAll(validQuestions)`.
+### 8.3 Startup Seed & CSV Upload (`QuestionImportService.importFromStream`)
+1. *(Startup only)* `SELECT COUNT(*) FROM questions` — stops right away if rows already exist.
+2. Check that the header row has all 9 required columns.
+3. Run **1** query (`SELECT LOWER(question_text) FROM questions`) into a `HashSet` in RAM.
+4. Parse every non-blank line with `parseCsvLine`, putting duplicates in `skippedDuplicates` and bad rows in `invalidRows`.
+5. Save all valid new rows together with `saveAll`.

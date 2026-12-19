@@ -1,172 +1,169 @@
-# 04 — Frontend, React 19, TypeScript & Realtime STOMP Guide (Line-by-Line)
+# 04 — Frontend, React 19, TypeScript & Live Sockets Guide
 
-> **Who this guide is for:** Developers reading the React 19, TypeScript, Vite 6, Tailwind CSS v4, and STOMP WebSocket client layer of **Quiz Royale** for the first time. Every config file, React hook, type contract, context provider, service module, and page component is explained from zero prior assumptions using real code snippets from `frontend/`, exact line links, Mermaid diagrams, and **Why Used vs. Why Not Alternatives** tables — with zero analogies anywhere.
+> **What this guide covers:** How the browser app (`frontend/`) works from the ground up — React hooks, TypeScript basics, every config file, how logins and live WebSockets stay connected, how seen questions are tracked per tab, and what each of the **6 pages** does.
 >
-> **Previous:** [API & WebSocket Reference](./03-API-AND-WEBSOCKET-REFERENCE.md) · **Next:** [Testing, Docker & Deployment Guide](./05-DEPLOYMENT-GUIDE.md)
+> Written in short, plain sentences with **no analogies**. Previous: [03 — API & WebSocket Reference](./03-API-AND-WEBSOCKET-REFERENCE.md) · Next: [05 — Testing, Docker & Deployment](./05-DEPLOYMENT-GUIDE.md)
 
 ---
 
 ## Table of Contents
 
-1. [Frontend Stack From Zero: React 19, TypeScript, Vite 6 & Tailwind v4](#1-frontend-stack-from-zero-react-19-typescript-vite-6--tailwind-v4)
-2. [Why This Stack & Why Not Alternatives](#2-why-this-stack--why-not-alternatives)
-3. [React Hooks & 10 TypeScript Patterns Used in Quiz Royale](#3-react-hooks--10-typescript-patterns-used-in-quiz-royale)
-4. [Complete Frontend File Inventory & Build Configs](#4-complete-frontend-file-inventory--build-configs)
-5. [Application Boot, Zero-Flash Dark Theme & Route Guards (`main.tsx` + `App.tsx`)](#5-application-boot-zero-flash-dark-theme--route-guards-maintsx--apptsx)
-6. [Context Providers & Shared UI Components (`ThemeContext`, `AuthContext`, `Navbar`, `ToastBanner`, `MatchCountdownOverlay`, `ui.ts`)](#6-context-providers--shared-ui-components-themecontext-authcontext-navbar-toastbanner-matchcountdownoverlay-uits)
-7. [API Client, `sessionStorage` Seen-Bank Tracker & Custom Hooks (`api.ts`, `seenQuestions.ts`, `useBattleSocket.ts`, `useQuizControls.ts`)](#7-api-client-sessionstorage-seen-bank-tracker--custom-hooks-apits-seenquestionsts-usebattlesocketts-usequizcontrolsts)
-8. [Every Page Component Line-by-Line](#8-every-page-component-line-by-line)
+1. [What Runs in the Browser](#1-what-runs-in-the-browser)
+2. [Why We Chose These Tools (and Not Alternatives)](#2-why-we-chose-these-tools-and-not-alternatives)
+3. [React & TypeScript Basics Used in This Project](#3-react--typescript-basics-used-in-this-project)
+4. [Every File Inside `frontend/`](#4-every-file-inside-frontend)
+5. [Startup, Dark Mode & Route Guards (`index.html`, `main.tsx`, `App.tsx`)](#5-startup-dark-mode--route-guards-indexhtml-maintsx-apptsx)
+6. [Shared State & UI Pieces (`AuthContext`, `ThemeContext`, `Navbar`, `ToastBanner`, `MatchCountdownOverlay`)](#6-shared-state--ui-pieces-authcontext-themecontext-navbar-toastbanner-matchcountdownoverlay)
+7. [API Helper, Seen Questions, Live Socket & Keyboard Shortcuts](#7-api-helper-seen-questions-live-socket--keyboard-shortcuts)
+8. [All 6 Pages Explained Simply](#8-all-6-pages-explained-simply)
 
 ---
 
-## 1. Frontend Stack From Zero: React 19, TypeScript, Vite 6 & Tailwind v4
+## 1. What Runs in the Browser
 
-The frontend in `frontend/` is a Single Page Application (SPA). Instead of requesting a full HTML page from the server on every navigation, the browser downloads `index.html` and one compiled JavaScript bundle built by Vite, renders routes in memory via React Router, and communicates with Spring Boot exclusively via JSON over HTTP (`fetch`) and STOMP frames over WebSocket (`@stomp/stompjs`).
+The frontend is a **Single Page Application (SPA)**. The browser loads one HTML file (`index.html`) and one built JavaScript file. After that, clicking between pages never reloads the whole site — it swaps React components in memory and exchanges small JSON or STOMP messages with Spring Boot.
 
-| Technology | Exact Version (`package.json`) | Exact Role in Quiz Royale |
+| Tool | Version | What It Does |
 | --- | --- | --- |
-| **React & React DOM** | `19.1.0` | Component tree where UI derives deterministically from state and props (`useState`, `useEffect`, `useRef`, `useMemo`, `useCallback`, `Context`). |
-| **React Router DOM** | `7.6.0` | Client-side routing (`/auth`, `/`, `/practice`, `/practice/:sessionId`, `/battle/:roomCode`, `/socket-test`, `/admin`) via `BrowserRouter` without full page reloads. |
-| **TypeScript** | `5.8.3` | Compile-time static type checker (`tsc -b`) verifying every backend JSON property, null check, and enum literal before Vite builds JavaScript. |
-| **Vite** | `6.3.5` | Local dev server (`:5173`) with `/api` and `/ws` proxying + Rollup production bundler outputting hashed static assets into `dist/`. |
-| **Tailwind CSS v4** | `4.3.5` (`@tailwindcss/vite`) | Zero-runtime utility CSS compiler configured cleanly inside `index.css` via `@custom-variant dark` and `@theme`. |
-| **`@stomp/stompjs`** | `7.1.1` | Native WebSocket STOMP 1.2 client (`Client`) handling `CONNECT`, `SUBSCRIBE`, `SEND`, `10000ms` bidirectional heartbeats, and `2500ms` reconnect retries. |
-| **`lucide-react`** | `0.511.0` | Tree-shakeable SVG icons (`Trophy`, `Crown`, `Wifi`, `Clock`, `Moon`, `Sun`, etc.) bundled directly into JS. |
+| **React & React DOM** | `19.1.0` | Draws screens and updates them automatically when data changes. |
+| **React Router DOM** | `7.6.0` | Handles page URLs (`/auth`, `/`, `/practice`, `/battle/:roomCode`, `/admin`, `/socket-test`). |
+| **TypeScript** | `5.8.3` | Checks field names and data types *before* building so typos fail early. |
+| **Vite** | `6.3.5` | Runs the fast local dev server (`:5173`) and builds production files into `dist/`. |
+| **Tailwind CSS v4** | `4.3.5` | Style classes written directly in JSX, plus custom dark-mode rules. |
+| **`@stomp/stompjs`** | `7.1.1` | Opens the live WebSocket connection (`/ws`), sends STOMP messages, pings every `10s`, and reconnects automatically. |
+| **`lucide-react`** | `0.511.0` | Clean SVG icons bundled into the app. |
 
 ---
 
-## 2. Why This Stack & Why Not Alternatives
+## 2. Why We Chose These Tools (and Not Alternatives)
 
-| Choice Used | Alternative Rejected | Technical Reason for Choice |
+| Choice Used | Why We Used It | Why Not the Alternative |
 | --- | --- | --- |
-| **React 19 + Vite SPA** | **Next.js (SSR) or Thymeleaf** | Quiz screens are authenticated, timer-driven applications backed by persistent STOMP WebSockets (`useBattleSocket`). Public search-engine HTML pre-rendering adds zero value behind login screens, and a static Vite `dist/` folder deploys free on Vercel Edge CDN without managing an extra SSR Node server. |
-| **TypeScript (`strict: true`, `noUnusedLocals: true`)** | **Plain JavaScript (`.jsx`)** | Battle and practice DTOs contain ~20 nested fields (`BattleRoomStateResponse`, `PracticeSessionResponse`, `BattleRoomEvent`). TypeScript catches misspelled property names (for instance `totalResponseTimeMs` vs `totalTime`) and nullable fields (`sessionDeadline: string | null`) at build time. |
-| **`AuthContext` + page-local state** | **Redux Toolkit / Zustand** | Only authentication (`user`/`token` in `AuthContext`) and color mode (`theme` in `ThemeContext`) span unrelated routes. Match timers, active prompts, and room feeds belong strictly to `/practice/:sessionId` or `/battle/:roomCode` and unmount cleanly on navigation. |
-| **Tailwind CSS v4 + `ui.ts` presets** | **Material UI / Bootstrap / CSS modules per page** | Compiles only utility classes actually referenced across TSX files, pairs `[data-theme="dark"]` cleanly with `index.html`'s zero-flash boot script, and centralizes uniform button/badge/tile presets in [`ui.ts`](../frontend/src/components/ui.ts#L1-L53). |
-| **Native `@stomp/stompjs` WebSocket** | **Socket.IO or SockJS** | Avoids SockJS HTTP long-polling fallback handshakes and sticky-session proxy headaches across separate origins. Modern browsers natively speak RFC 6455 WebSocket (`ws://` / `wss://`), while STOMP supplies pub/sub destinations (`/topic`, `/user/queue`), `CONNECT` headers, and heartbeats. |
-| **`Bearer` JWT in `qr_jwt_token` + `sessionStorage` seen IDs** | **Cross-site `httpOnly` cookies + DB seen tables** | Frontend (`*.vercel.app`) and backend (`*.onrender.com`) run on distinct root domains where cross-site cookies face browser tracking blocks. Explicit `Authorization: Bearer` headers work identically in `fetch` and STOMP `CONNECT`. Keeping recent question IDs in tab-scoped `sessionStorage` frees them automatically when closing a tab with zero DB storage overhead. |
+| **React + Vite SPA** | Fast local reloads and compiles to plain static files hosted free on Vercel. | **Next.js (server-rendered):** Pages are behind logins with live sockets, so we do not need search-engine pre-rendering or an extra Node server. |
+| **TypeScript (`strict: true`)** | Catches misspelled field names (like `totalResponseTimeMs`) and missing `null` checks before deploying. | **Plain JavaScript:** Mistakes only show up when a user hits that screen during a match. |
+| **Context + local page state** | Only two things are shared app-wide: logged-in user (`AuthContext`) and theme (`ThemeContext`). | **Redux / Zustand:** Extra setup and boilerplate this app does not need. |
+| **Tailwind CSS v4 + `ui.ts`** | Keeps button, card, and badge styles consistent without separate `.css` files for every page. | **Large UI kits (MUI/Bootstrap):** Heavier bundles and harder to match custom light/dark colors. |
+| **Native `@stomp/stompjs`** | Works directly with Spring Boot's `/ws` STOMP endpoint and modern browsers. | **SockJS / Socket.IO:** Adds extra fallback handshakes and proxy complications in the cloud. |
+| **`Bearer` JWT + `sessionStorage` seen IDs** | Works cleanly when frontend (`vercel.app`) and backend (`onrender.com`) live on different domains. Tab-scoped seen IDs vanish when you close the tab. | **Cross-site cookies + DB seen tables:** Cross-site cookies get blocked by browsers, and storing seen IDs in SQL wastes database rows. |
 
 ---
 
-## 3. React Hooks & 10 TypeScript Patterns Used in Quiz Royale
+## 3. React & TypeScript Basics Used in This Project
 
-### Six React Primitives Used Everywhere in `frontend/src/`
+### 5 React Hooks You Will See Everywhere
 
-If you are coming from backend Java without React experience:
+1. **`useState`:** Stores data for one component (`selectedOption`). When you call `setSelectedOption('B')`, React redraws that component. In [AuthContext.tsx Line 43](../frontend/src/context/AuthContext.tsx#L43), passing a function `useState(() => readValidStoredToken())` runs it only once on startup.
+2. **`useEffect` (+ cleanup):** Runs work *after* the screen draws — fetching data, starting timers, or opening a WebSocket. Returning a cleanup function stops old timers or closes the socket when you leave the page.
+3. **`useRef`:** Stores a value that stays across redraws **without** causing the screen to redraw (timer IDs, latest callback functions, queued background saves).
+4. **`useCallback` & `useMemo`:** Reuses a function or calculated list so React does not redo work unnecessarily on every redraw.
+5. **`Context`:** Shares `user`, `token`, `logout`, and `theme` with any page without passing them through props manually.
 
-1. **`useState(initialValue)`:** Stores UI state local to a component (`const [selectedOption, setSelectedOption] = useState<OptionChoice | null>(null)`). Calling `setSelectedOption('B')` triggers React to re-run that component function and patch changed DOM nodes. Note the lazy initializer pattern in [`AuthContext.tsx` Line 43](../frontend/src/context/AuthContext.tsx#L43): `useState(() => readValidStoredToken())` runs only once on initial mount instead of re-reading `localStorage` on every render.
-2. **`useEffect(fn, deps)` + Cleanup Return:** Runs side effects after render (API fetches, `setInterval` timers, `window` event listeners, STOMP socket connections). Returning a cleanup function (`() => window.clearInterval(timer)` or `() => client.deactivate()`) runs cleanly before re-running the effect or unmounting the component — preventing zombie timers and duplicate WebSocket sockets.
-3. **`useRef(initialValue)`:** Holds a mutable container (`ref.current`) that persists across renders **without** triggering UI re-renders when modified (`queueRef` in `useSerializedStepQueue`, `onEventRef` in `useBattleSocket`, `launchActiveRef` in `BattleRoomPage`).
-4. **`useCallback(fn, deps)` & `useMemo(compute, deps)`:** Memoizes callback identities (`useCallback`) and derived computations (`useMemo`) so effects depending on `loadRoom`, `syncFromState`, or `applyAuthoritativeSession` do not re-execute needlessly, and `filteredQuestions` in `AdminPage` filters hundreds of items without recalculating on unrelated state changes.
-5. **`Context` (`createContext` + `useContext`):** Passes `AuthContext` and `ThemeContext` down the entire component tree cleanly without threading `user`, `token`, `logout`, or `theme` manually through props on every page.
+### Key TypeScript Patterns in `frontend/src/`
 
-### 10 Real TypeScript Patterns in Quiz Royale
-
-1. **String Literal Unions ([`types/api.ts` Lines 1–14](../frontend/src/types/api.ts#L1-L14)):**
-   `export type UserRole = 'PLAYER' | 'ADMIN'` and `export type Category = 'DSA' | 'JAVA' | ... | 'SYSTEM_DESIGN'`. Any typo (`'USER'` or `'SCIENCE'`) fails `tsc -b` compilation immediately.
-2. **Typed Backend Contracts (`interface`):** Every Java `record` DTO has an exact TypeScript interface in [`types/api.ts`](../frontend/src/types/api.ts#L16-L246).
-3. **Generic HTTP Wrapper (`apiFetch<T>`):** [`api.ts` Line 52](../frontend/src/services/api.ts#L52) parameterizes return promises cleanly (`apiFetch<BattleRoomStateResponse>(...)` guarantees typed response objects).
-4. **Type-Only Imports (`import type { ... }`):** Tells TypeScript to strip interface-only imports completely from emitted browser JavaScript.
-5. **Nullable (`T | null`) vs Optional (`prop?: T`):** `sessionDeadline: string | null` always arrives in JSON (string or JSON `null`), while `errors?: Record<string, string>` in `ApiErrorBody` exists only on `@Valid` failure responses.
-6. **Dictionary Mapping (`Record<Category, string>`):** Enforces exhaustive key coverage across all `9` CS categories in [`AdminPage.tsx` Lines 25–35](../frontend/src/pages/AdminPage.tsx#L25-L35) — forgetting even one category causes a compiler error!
-7. **Keyof Lookup Indexing:** Both [`PracticePage.tsx` Line 623](../frontend/src/pages/PracticePage.tsx#L623) and [`BattleRoomPage.tsx` Line 816](../frontend/src/pages/BattleRoomPage.tsx#L816) iterate `OPTIONS = ['A', 'B', 'C', 'D']` and read `q[\`option\${opt}\` as keyof BattleQuestionView]` safely instead of duplicating 4 button JSX blocks.
-8. **Strict `tsconfig.json` Compiler Flags ([`tsconfig.json` Lines 14–16](../frontend/tsconfig.json#L14-L16)):** `"strict": true`, `"noUnusedLocals": true`, `"noUnusedParameters": true`, and `"noEmit": true` (`tsc` checks types while Vite bundles JS).
-9. **Custom Subclassed Errors (`ApiError`):** Preserves HTTP `status` and `fieldErrors` inside thrown exceptions ([`api.ts` Lines 23–33](../frontend/src/services/api.ts#L23-L33)) so UI code cleanly uses `err instanceof ApiError`.
-10. **Vite Client Env Definitions ([`src/vite-env.d.ts` Line 1](../frontend/src/vite-env.d.ts#L1)):** `/// <reference types="vite/client" />` types `import.meta.env.VITE_API_BASE_URL` and `VITE_WS_URL`.
+- **Exact allowed words (`types/api.ts` Lines 1–14):**
+  - `UserRole = 'PLAYER' | 'ADMIN'`
+  - `Category = 'DSA' | 'JAVA' | 'PYTHON' | 'CPP' | 'OOPS' | 'DBMS' | 'OPERATING_SYSTEMS' | 'COMPUTER_NETWORKS' | 'SYSTEM_DESIGN'`
+  - Typing a wrong string like `'USER'` or `'SCIENCE'` fails the build right away.
+- **Matching backend shapes (`interface`):** Every backend Java `record` has a matching TypeScript interface in [src/types/api.ts](../frontend/src/types/api.ts#L16-L246).
+- **Generic fetch (`apiFetch<T>`):** Lets callers say what shape the reply has (for example `apiFetch<BattleRoomStateResponse>(...)`).
+- **`T | null` vs `prop?: T`:** `sessionDeadline: string | null` means the key is always sent (text or `null`). `errors?: Record<string, string>` means the key may be missing unless a `400` validation error happened.
+- **`Record<Category, string>`:** Guarantees every one of the 9 subjects has a display label in [AdminPage.tsx Lines 25–35](../frontend/src/pages/AdminPage.tsx#L25-L35).
+- **`import type`:** Tells TypeScript to drop type-only imports from the final browser JS file.
+- **Strict checks in [tsconfig.json](../frontend/tsconfig.json#L14-L16):** `strict`, `noUnusedLocals`, and `noUnusedParameters` catch bugs and dead code during `npm.cmd run build`.
+- **Custom `ApiError`:** Keeps the HTTP status code and field errors attached to thrown errors ([api.ts Lines 23–33](../frontend/src/services/api.ts#L23-L33)).
+- **[src/vite-env.d.ts](../frontend/src/vite-env.d.ts#L1):** Gives TypeScript types for `import.meta.env.VITE_*` settings.
 
 ---
 
-## 4. Complete Frontend File Inventory & Build Configs
+## 4. Every File Inside `frontend/`
 
-### Every File Inside `frontend/`
-
-| File Path | Lines | Exact Responsibility |
+| File | Lines | What It Does |
 | --- | --- | --- |
-| [`package.json`](../frontend/package.json#L1-L27) | `27` | Dependencies, devDependencies, and `dev` / `build` (`tsc -b && vite build`) / `preview` scripts. |
-| [`index.html`](../frontend/index.html#L1-L25) | `25` | Google Fonts (`Plus Jakarta Sans` + `JetBrains Mono`), zero-flash theme `<script>`, `#root` mount container. |
-| [`vite.config.ts`](../frontend/vite.config.ts#L1-L21) | `21` | Local dev server port `5173` proxying `/api` -> `http://localhost:8080` and `/ws` -> `ws://localhost:8080` (`ws: true`). |
-| [`vercel.json`](../frontend/vercel.json#L1-L8) | `8` | Rewrites `/(.*)` -> `/index.html` for SPA client routing on Vercel. |
-| [`tsconfig.json`](../frontend/tsconfig.json#L1-L19) | `19` | `ES2022` target, `react-jsx`, `strict`, `noUnusedLocals`, `noUnusedParameters`, `include: ["src"]`. |
-| [`.env.example`](../frontend/.env.example#L1-L5) | `5` | Documents `VITE_API_BASE_URL` and optional `VITE_WS_URL`. |
-| [`src/vite-env.d.ts`](../frontend/src/vite-env.d.ts#L1) | `1` | Enables `import.meta.env` types. |
-| [`src/styles/index.css`](../frontend/src/styles/index.css#L1-L26) | `26` | Tailwind v4 import (`L1`), `@custom-variant dark` (`L3`), font vars (`L5–8`), base palette (`L10–25`). |
-| [`src/main.tsx`](../frontend/src/main.tsx#L1-L10) | `10` | Mounts `<StrictMode><App /></StrictMode>` onto `document.getElementById('root')!`. |
-| [`src/App.tsx`](../frontend/src/App.tsx#L1-L130) | `130` | Provider stack, `2500ms` cold-start fallback UI, `RequireAuth` route/role guards, and routes. |
-| [`src/types/api.ts`](../frontend/src/types/api.ts#L1-L246) | `246` | Complete TypeScript mirrors of backend DTOs, enums, STOMP events, and `ApiErrorBody`. |
-| [`src/context/ThemeContext.tsx`](../frontend/src/context/ThemeContext.tsx#L1-L39) | `39` | Light/dark preference synced with `<html data-theme>` and `localStorage['qr_theme']`. |
-| [`src/context/AuthContext.tsx`](../frontend/src/context/AuthContext.tsx#L1-L120) | `120` | Synchronous JWT expiry check (`>24h`), startup `/api/users/me` verify, login/register/logout, global `401` hook. |
-| [`src/components/ui.ts`](../frontend/src/components/ui.ts#L1-L53) | `53` | Shared design-token Tailwind utility object (`page`, `card`, `btnPrimary`, `optionSelected`, `badgeAccent`, etc.). |
-| [`src/components/Navbar.tsx`](../frontend/src/components/Navbar.tsx#L1-L130) | `130` | Top bar, `30000ms` `/api/auth/health` indicator, `ADMIN`-only tab, theme switch, Sign out. |
-| [`src/components/ToastBanner.tsx`](../frontend/src/components/ToastBanner.tsx#L1-L43) | `43` | Dismissible bottom-right alert stack for `info | success | warn | error`. |
-| [`src/components/MatchCountdownOverlay.tsx`](../frontend/src/components/MatchCountdownOverlay.tsx#L1-L95) | `95` | `useLaunchCountdown(stepMs = 550)` hook + `3 -> 2 -> 1` animated launch overlay. |
-| [`src/services/api.ts`](../frontend/src/services/api.ts#L1-L172) | `172` | Unified `apiFetch<T>`, `ApiError`, and domain clients (`authApi`, `questionApi`, `practiceApi`, `battleApi`). |
-| [`src/services/seenQuestions.ts`](../frontend/src/services/seenQuestions.ts#L1-L111) | `111` | Tab-scoped `sessionStorage` seen question ID ring buffer (`MAX_RECORDED_GAMES = 25`) + legacy `localStorage` cleaner. |
-| [`src/services/useBattleSocket.ts`](../frontend/src/services/useBattleSocket.ts#L1-L190) | `190` | STOMP WebSocket hook (`WsStatus`, callback refs, `1500ms` reconnect timer, `sendReady`, `sendStart`, `sendAnswer`). |
-| [`src/services/useQuizControls.ts`](../frontend/src/services/useQuizControls.ts#L1-L100) | `100` | Keyboard hotkeys (`useQuizHotkeys`) + FIFO promise chain (`useSerializedStepQueue`). |
-| [`src/pages/AuthPage.tsx`](../frontend/src/pages/AuthPage.tsx#L1-L354) | `354` | Split auth screen with User/Admin portal tabs and 5-check + username password validator. |
-| [`src/pages/DashboardPage.tsx`](../frontend/src/pages/DashboardPage.tsx#L1-L363) | `363` | Multiplayer Arena Hub: join by code, Host room builder, live open lobbies, rules summary. |
-| [`src/pages/PracticePage.tsx`](../frontend/src/pages/PracticePage.tsx#L1-L773) | `773` | Practice Hub (bank totals + mastery bars + launcher), `TIMED`/`UNTIMED` play UI, and `COMPLETED` review. |
-| [`src/pages/BattleRoomPage.tsx`](../frontend/src/pages/BattleRoomPage.tsx#L1-L1168) | `1168` | Full battle arena: waiting lobby, countdown overlay, self-paced gameplay, conditional podium, review, right rail. |
-| [`src/pages/AdminPage.tsx`](../frontend/src/pages/AdminPage.tsx#L1-L496) | `496` | Admin Question Bank CRUD modal, client search, server category/difficulty filters, CSV import & template generator. |
-| [`src/pages/SocketTestPage.tsx`](../frontend/src/pages/SocketTestPage.tsx#L1-L146) | `146` | Standalone STOMP `/topic/pong` and `/user/queue/reply` verification bench. |
-
-### Zero-Flash Theme Boot (`index.html` + `styles/index.css`)
-
-Standard React SPAs wait until JS loads before setting `data-theme="dark"`, causing a bright white flash on refresh in dark mode. [`index.html` Lines 13–19](../frontend/index.html#L13-L19) prevent this cleanly by running synchronous JavaScript directly inside `<head>` before `<body>` renders, reading `localStorage.getItem('qr_theme')` (falling back to OS preference) and setting `document.documentElement.setAttribute('data-theme', theme)`. Meanwhile [`index.css` Line 3](../frontend/src/styles/index.css#L3) activates Tailwind v4 dark utilities via `@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));`.
+| [`package.json`](../frontend/package.json#L1-L27) | `27` | Libraries and scripts (`dev`, `build` = `tsc -b && vite build`, `preview`). |
+| [`index.html`](../frontend/index.html#L1-L25) | `25` | Loads fonts, sets dark/light theme before paint, provides `<div id="root">`. |
+| [`vite.config.ts`](../frontend/vite.config.ts#L1-L21) | `21` | Dev port `5173`; forwards `/api` and `/ws` to backend `:8080`. |
+| [`vercel.json`](../frontend/vercel.json#L1-L8) | `8` | Sends all page URLs to `/index.html` so refreshing works on Vercel. |
+| [`tsconfig.json`](../frontend/tsconfig.json#L1-L19) | `19` | Strict TypeScript rules (`ES2022`, `react-jsx`). |
+| [`.env.example`](../frontend/.env.example#L1-L5) | `5` | Shows `VITE_API_BASE_URL` and optional `VITE_WS_URL`. |
+| [`src/vite-env.d.ts`](../frontend/src/vite-env.d.ts#L1) | `1` | Types for Vite environment variables. |
+| [`src/styles/index.css`](../frontend/src/styles/index.css#L1-L26) | `26` | Tailwind v4 import, `dark` selector (`[data-theme=dark]`), fonts, base colors. |
+| [`src/main.tsx`](../frontend/src/main.tsx#L1-L10) | `10` | Starts React inside `#root`. |
+| [`src/App.tsx`](../frontend/src/App.tsx#L1-L130) | `130` | Wraps providers, shows slow-wake helper after `2.5s`, guards routes. |
+| [`src/types/api.ts`](../frontend/src/types/api.ts#L1-L246) | `246` | TypeScript copies of all backend JSON and STOMP payloads. |
+| [`src/context/ThemeContext.tsx`](../frontend/src/context/ThemeContext.tsx#L1-L39) | `39` | Switches and saves light/dark mode (`localStorage['qr_theme']`). |
+| [`src/context/AuthContext.tsx`](../frontend/src/context/AuthContext.tsx#L1-L120) | `120` | Checks `24h` token expiry, verifies login on startup, handles login/register/logout. |
+| [`src/components/ui.ts`](../frontend/src/components/ui.ts#L1-L53) | `53` | Shared Tailwind style classes for cards, buttons, inputs, options, and badges. |
+| [`src/components/Navbar.tsx`](../frontend/src/components/Navbar.tsx#L1-L130) | `130` | Top bar, pings `/api/auth/health` every `30s`, shows `Admin Bank` for admins only. |
+| [`src/components/ToastBanner.tsx`](../frontend/src/components/ToastBanner.tsx#L1-L43) | `43` | Small pop-up notices in the bottom-right corner. |
+| [`src/components/MatchCountdownOverlay.tsx`](../frontend/src/components/MatchCountdownOverlay.tsx#L1-L95) | `95` | `3 -> 2 -> 1` loading screen while match questions are prepared. |
+| [`src/services/api.ts`](../frontend/src/services/api.ts#L1-L172) | `172` | Central `fetch` helper plus `authApi`, `questionApi`, `practiceApi`, `battleApi`. |
+| [`src/services/seenQuestions.ts`](../frontend/src/services/seenQuestions.ts#L1-L111) | `111` | Remembers recent question IDs in `sessionStorage` so matches avoid repeats. |
+| [`src/services/useBattleSocket.ts`](../frontend/src/services/useBattleSocket.ts#L1-L190) | `190` | Connects STOMP WebSocket, handles reconnects, sends Ready/Start/Answer. |
+| [`src/services/useQuizControls.ts`](../frontend/src/services/useQuizControls.ts#L1-L100) | `100` | Keyboard shortcuts (`A–D`, `1–4`, `Enter`) and ordered background save queue. |
+| [`src/pages/AuthPage.tsx`](../frontend/src/pages/AuthPage.tsx#L1-L354) | `354` | Login and Register screen (`User Login` and `Admin Login` tabs). |
+| [`src/pages/DashboardPage.tsx`](../frontend/src/pages/DashboardPage.tsx#L1-L363) | `363` | Multiplayer lobby: join by code, create room, view open rooms. |
+| [`src/pages/PracticePage.tsx`](../frontend/src/pages/PracticePage.tsx#L1-L773) | `773` | Practice hub, bank totals, timed/untimed quiz screen, and answer review. |
+| [`src/pages/BattleRoomPage.tsx`](../frontend/src/pages/BattleRoomPage.tsx#L1-L1168) | `1168` | Full battle room: waiting lobby, countdown, live quiz, podium, review, activity rail. |
+| [`src/pages/AdminPage.tsx`](../frontend/src/pages/AdminPage.tsx#L1-L496) | `496` | Admin question CRUD, filters, CSV upload, and sample CSV download. |
+| [`src/pages/SocketTestPage.tsx`](../frontend/src/pages/SocketTestPage.tsx#L1-L146) | `146` | Simple test page for `/app/ping` and `/app/ping/private`. |
 
 ---
 
-## 5. Application Boot, Zero-Flash Dark Theme & Route Guards (`main.tsx` + `App.tsx`)
+## 5. Startup, Dark Mode & Route Guards (`index.html`, `main.tsx`, `App.tsx`)
+
+### Preventing a White Flash on Refresh
+If React waited to load before turning on dark mode, users would see a quick white flash on every refresh. A tiny inline `<script>` in [index.html Lines 13–19](../frontend/index.html#L13-L19) reads `localStorage.getItem('qr_theme')` immediately while the HTML parses and sets `data-theme` on `<html>`. [index.css Line 3](../frontend/src/styles/index.css#L3) tells Tailwind's `dark:` styles to follow that `data-theme` attribute.
+
+### Page Tree & Guards ([App.tsx](../frontend/src/App.tsx#L1-L130))
 
 ```mermaid
 flowchart TD
-    Main["src/main.tsx (StrictMode mount on #root)"] --> ThemeP["ThemeProvider (data-theme + localStorage qr_theme)"]
-    ThemeP --> AuthP["AuthProvider (reads JWT + verifies /api/users/me)"]
-    AuthP --> Router["BrowserRouter (client URL history)"]
-    Router --> Nav["Navbar (renders null when user is null)"]
-    Router --> Routes["AppRoutes (route matcher)"]
-    Routes -->|"Unauthenticated"| PublicAuth["/auth -> AuthPage"]
-    Routes -->|"RequireAuth: /"| Dash["DashboardPage (Arena Hub)"]
-    Routes -->|"RequireAuth: /practice"| PracHub["PracticePage (Hub / Bank)"]
-    Routes -->|"RequireAuth: /practice/:sessionId"| PracRun["PracticePage (Quiz / Review)"]
-    Routes -->|"RequireAuth: /battle/:roomCode"| Battle["BattleRoomPage (STOMP Arena)"]
-    Routes -->|"RequireAuth: /socket-test"| Sock["SocketTestPage (STOMP Bench)"]
-    Routes -->|"RequireAuth + adminOnly"| Admin["AdminPage (Question Bank + CSV)"]
-    Routes -->|"Fallback (*)"| RedirectHome["Navigate to /"]
+    Main["src/main.tsx"] --> ThemeP["ThemeProvider"]
+    ThemeP --> AuthP["AuthProvider (checks saved token)"]
+    AuthP --> Router["BrowserRouter"]
+    Router --> Nav["Navbar (hidden when logged out)"]
+    Router --> Routes["Routes"]
+    Routes -->|"Public"| Auth["/auth -> AuthPage"]
+    Routes -->|"Logged in"| Dash["/ -> DashboardPage"]
+    Routes -->|"Logged in"| PracHub["/practice -> PracticePage (Hub)"]
+    Routes -->|"Logged in"| PracRun["/practice/:sessionId -> PracticePage (Quiz / Review)"]
+    Routes -->|"Logged in"| Battle["/battle/:roomCode -> BattleRoomPage"]
+    Routes -->|"Logged in"| Sock["/socket-test -> SocketTestPage"]
+    Routes -->|"ADMIN only"| Admin["/admin -> AdminPage"]
+    Routes -->|"Anything else (*)"| Home["Redirect to /"]
 ```
 
-Line-by-line inside [`App.tsx`](../frontend/src/App.tsx#L1-L130):
-- **`SessionRestoreFallback` ([`Lines 14–41`](../frontend/src/App.tsx#L14-L41)):** Rendered while `AuthProvider` verifies a saved JWT against `/api/users/me` (`loading === true`). After `2500ms`, reveals `slow === true` copy explaining free cloud cold starts (`~30–50s`) and displays a **`Go to Sign In Instead`** escape button triggering `logout`.
-- **`RequireAuth` ([`Lines 43–56`](../frontend/src/App.tsx#L43-L56)):** Shows `SessionRestoreFallback` while `loading`; redirects `!user` to `<Navigate to="/auth" replace />`; and redirects non-admins away from `adminOnly` routes (`/admin`) back to `/`.
-- **`AppRoutes` & `App` ([`Lines 58–130`](../frontend/src/App.tsx#L58-L130)):** Stacks `<ThemeProvider>` -> `<AuthProvider>` -> `<BrowserRouter>` so loading fallbacks already match dark/light theme before routing. Notice `/practice` and `/practice/:sessionId` both render `<PracticePage />` — adding or removing `:sessionId` transitions cleanly between the launcher hub and an active/completed run.
+- **`SessionRestoreFallback` ([Lines 14–41](../frontend/src/App.tsx#L14-L41)):** Shown while checking a saved token with `/api/users/me`. If the backend takes longer than `2.5` seconds (for example, Render free tier waking from sleep), it shows a note and a **`Go to Sign In Instead`** button.
+- **`RequireAuth` ([Lines 43–56](../frontend/src/App.tsx#L43-L56)):** If `!user`, sends you to `/auth`. If `adminOnly` and `user.role !== 'ADMIN'`, sends you back to `/`.
+- **Provider order ([Lines 120–130](../frontend/src/App.tsx#L120-L130)):** `ThemeProvider` wraps `AuthProvider`, which wraps `BrowserRouter`, so even the loading message uses your chosen theme.
 
 ---
 
-## 6. Context Providers & Shared UI Components (`ThemeContext`, `AuthContext`, `Navbar`, `ToastBanner`, `MatchCountdownOverlay`, `ui.ts`)
+## 6. Shared State & UI Pieces (`AuthContext`, `ThemeContext`, `Navbar`, `ToastBanner`, `MatchCountdownOverlay`)
 
-### [`AuthContext.tsx`](../frontend/src/context/AuthContext.tsx#L1-L120) — Client Auth & Expiry Hygiene
+### [AuthContext.tsx](../frontend/src/context/AuthContext.tsx#L1-L120)
+- **`isTokenExpired` ([Lines 17–28](../frontend/src/context/AuthContext.tsx#L17-L28)):** Decodes the middle part of the JWT and checks whether `exp * 1000 <= Date.now()`.
+- **`readValidStoredToken` ([Lines 30–39](../frontend/src/context/AuthContext.tsx#L30-L39)):** If the saved token is older than `24` hours, deletes it and calls `clearSeenQuestionIds()` immediately.
+- **`logout` ([Lines 46–56](../frontend/src/context/AuthContext.tsx#L46-L56)):** Calls `authApi.logout()` in the background if the token is still valid (cleans up backend sessions), wipes seen question IDs, deletes the token from `localStorage`, and clears React state.
+- **Global `401` hook ([Lines 58–60](../frontend/src/context/AuthContext.tsx#L58-L60)):** Tells `api.ts` to run `logout()` whenever any protected API call returns `401`.
+- **Startup check ([Lines 62–91](../frontend/src/context/AuthContext.tsx#L62-L91)):** Calls `GET /api/users/me` with a simple `let active = true` flag so leaving the page cancels stale state updates.
+- **`login` / `register` ([Lines 93–107](../frontend/src/context/AuthContext.tsx#L93-L107)):** Saves the new token and updates `user` and `token`.
 
-- **`isTokenExpired(token)` ([`Lines 17–28`](../frontend/src/context/AuthContext.tsx#L17-L28)):** Splits Base64URL JWT `parts[1]`, converts `-`/`_` to `+`/`/` with `=` padding, parses `{ exp }` JSON, and checks `payload.exp * 1000 <= Date.now()`.
-- **`readValidStoredToken()` ([`Lines 30–39`](../frontend/src/context/AuthContext.tsx#L30-L39)):** On initial page load, if `qr_jwt_token` exists in `localStorage` but `isTokenExpired(saved)` is `true` (`>24h` elapsed), removes the stale JWT AND immediately invokes `clearSeenQuestionIds()` before React renders anything.
-- **`logout()` ([`Lines 46–56`](../frontend/src/context/AuthContext.tsx#L46-L56)):** If an unexpired JWT exists, sends fire-and-forget `authApi.logout().catch(() => {})` (clearing user Practice sessions and disconnecting finished Battle rooms server-side), wipes `clearSeenQuestionIds()`, deletes `qr_jwt_token`, and sets `token`/`user` to `null`. Registered globally via `onUnauthorized(logout)` ([`Lines 58–60`](../frontend/src/context/AuthContext.tsx#L58-L60)).
-- **Startup Session Verification ([`Lines 62–91`](../frontend/src/context/AuthContext.tsx#L62-L91)):** Calls `authApi.me()` (`GET /api/users/me`) guarded by `let active = true` + unmount cleanup (`active = false`) so unmounting prevents calling `setUser` on stale network responses.
-- **`login` & `register` ([`Lines 93–107`](../frontend/src/context/AuthContext.tsx#L93-L107)):** Persists returned token in `localStorage`, updates `token` + `user`, and returns `UserResponse`.
+### [Navbar.tsx](../frontend/src/components/Navbar.tsx#L1-L130)
+- Returns `null` when logged out (`Line 31`).
+- Calls `GET /api/auth/health` right away and every `30` seconds (`Lines 15–29`) to display **`API Ready`**, **`Offline`**, or **`Checking`**.
+- Shows **`Admin Bank`** only when `user.role === 'ADMIN'` (`Lines 70–75`).
 
-### [`Navbar.tsx`](../frontend/src/components/Navbar.tsx#L1-L130)
-- Returns `null` when `!user` ([`Line 31`](../frontend/src/components/Navbar.tsx#L31)) so `/auth` remains distraction-free.
-- Polls `authApi.health()` immediately and every **`30000ms`** ([`Lines 15–29`](../frontend/src/components/Navbar.tsx#L15-L29)), displaying **`API Ready`**, **`Offline`**, or **`Checking`** (`Lines 80–95`).
-- Renders `Arena`, `Practice`, `Socket Bench`, plus **`Admin Bank`** strictly when `user.role === 'ADMIN'` ([`Lines 70–75`](../frontend/src/components/Navbar.tsx#L70-L75)).
-
-### [`MatchCountdownOverlay.tsx`](../frontend/src/components/MatchCountdownOverlay.tsx#L1-L95) & [`ToastBanner.tsx`](../frontend/src/components/ToastBanner.tsx#L1-L43)
-- **`useLaunchCountdown(stepMs = 550)` ([`Lines 11–51`](../frontend/src/components/MatchCountdownOverlay.tsx#L11-L51)):** Exposes `{ countdown, startCountdown, cancelCountdown }`. `startCountdown(): Promise<boolean>` increments `runIdRef`, sets `3`, schedules `2` at `550ms`, `1` at `1100ms`, clears to `null` at `1650ms` resolving `true` (`false` if interrupted by `cancelCountdown`), and cleans up pending timeouts automatically on unmount (`Line 48`).
-- **`MatchCountdownOverlay` ([`Lines 53–94`](../frontend/src/components/MatchCountdownOverlay.tsx#L53-L94)):** Accepts `{ count, title, subtitle, accentLabel }` and renders a `role="status"` `aria-live="polite"` `3 -> 2 -> 1` progress card while question selection runs concurrently underneath.
-- **`ToastBanner` ([`ToastBanner.tsx` Lines 1–43](../frontend/src/components/ToastBanner.tsx#L1-L43)):** Dismissible bottom-right alert stack supporting `'info' | 'success' | 'warn' | 'error'`.
+### [MatchCountdownOverlay.tsx](../frontend/src/components/MatchCountdownOverlay.tsx#L1-L95) & [ToastBanner.tsx](../frontend/src/components/ToastBanner.tsx#L1-L43)
+- **`useLaunchCountdown(stepMs = 550)` (`Lines 11–51`):** Steps `3 -> 2 -> 1` every `550ms` (`1.65s` total) and returns a `Promise<boolean>` (`true` if it finished, `false` if cancelled). Cancels pending timers automatically if the page closes.
+- **`MatchCountdownOverlay` (`Lines 53–94`):** Takes `{ count, title, subtitle, accentLabel }` and shows the countdown while the backend picks unseen questions in the background.
+- **`ToastBanner` (`Lines 1–43`):** Shows small dismissible messages (`info`, `success`, `warn`, `error`) in the bottom-right corner.
 
 ---
 
-## 7. API Client, `sessionStorage` Seen-Bank Tracker & Custom Hooks (`api.ts`, `seenQuestions.ts`, `useBattleSocket.ts`, `useQuizControls.ts`)
+## 7. API Helper, Seen Questions, Live Socket & Keyboard Shortcuts
 
-### [`src/services/api.ts`](../frontend/src/services/api.ts#L1-L172) — HTTP Transport Code Breakdown
+### [api.ts](../frontend/src/services/api.ts#L1-L172)
 
 ```typescript
 // frontend/src/services/api.ts (Lines 52-85)
@@ -197,39 +194,39 @@ async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> 
   return (await response.json()) as T;
 }
 ```
+Line-by-line:
+- **Lines 56–58:** Adds your saved JWT token automatically to every call.
+- **Lines 59–61:** Skips setting `Content-Type: application/json` when uploading a CSV file (`FormData`), so the browser sets the multipart file boundary properly.
+- **Line 63:** Calls `fetch` with no forced timeout, so sleeping free cloud servers (`30–50s` to wake up) are not cut off early.
+- **Lines 73–75:** Logs you out on `401` errors — **except** on `/api/auth/` calls (so typing a wrong password shows an error message instead of resetting the page).
+- **Line 81:** Returns cleanly on `204 No Content` (logout, delete, leave) without trying to parse empty JSON.
 
-**Three critical details in `apiFetch`:**
-1. **`!(options.body instanceof FormData)` (`Line 59`):** Leaving `Content-Type` unset on CSV uploads allows the browser to generate `multipart/form-data; boundary=----...` properly (forcing `application/json` would corrupt multipart parsing!).
-2. **No forced timeout (`Line 63`):** Deliberately lets cold-starting cloud containers finish booting (`30–50s`) cleanly instead of cancelling login/restore calls prematurely.
-3. **`!path.startsWith('/api/auth/')` (`Line 73`):** Wrong passwords on `POST /api/auth/login` return `401` so the user sees `"Invalid username or password"` inline instead of firing global session-logout side effects.
-
-**Exact Domain Methods (`Lines 87–172`):**
+**Grouped API helpers (`Lines 87–172`):**
 - `authApi`: `health`, `register`, `login`, `logout`, `me`.
 - `questionApi`: `getCategories`, `listAdmin`, `createAdmin`, `updateAdmin`, `deleteAdmin`, `importCsv`.
 - `practiceApi`: `start`, `getSession`, `submitAnswer`, `nextQuestion`, `getStats`.
-- `battleApi`: `listRooms`, `createRoom`, `getRoom`, `joinRoom`, `leaveRoom`, `toggleReady`, `startMatch`, `nextQuestion`, `cancelRoom`. *(Note: Battle REST uses `nextQuestion` directly; STOMP single-question answer without advancing uses `useBattleSocket.sendAnswer`!)*
+- `battleApi`: `listRooms`, `createRoom`, `getRoom`, `joinRoom`, `leaveRoom`, `toggleReady`, `startMatch`, `nextQuestion`, `cancelRoom`. *(Note: Battle REST sends answers through `nextQuestion`. Sending a single answer over WebSocket uses `useBattleSocket.sendAnswer`.)*
 
-### [`src/services/seenQuestions.ts`](../frontend/src/services/seenQuestions.ts#L1-L111) — Tab-Scoped Anti-Repeat Tracker
+### [seenQuestions.ts](../frontend/src/services/seenQuestions.ts#L1-L111)
+- Keeps up to `25` recent games' question IDs per `(userId, category, difficulty)` bucket inside **`window.sessionStorage`**.
+- **Why `sessionStorage`?** When the user closes the tab, the browser clears `sessionStorage` automatically — no leftover junk on the user's device and zero extra rows in the database.
+- **Why it also deletes old `localStorage` keys (`Line 34`, `Lines 103, 107`):** Earlier builds stored `qr_seen_questions_*` in `localStorage`. `readState` and `clearSeenQuestionIds` remove any old keys left behind.
+- **Automatic reset (`Line 92`):** Once you have seen every question in a topic and the backend starts picking random repeats, `recordSeenQuestionIds` sees overlap with previously saved IDs and resets that bucket cleanly.
 
-Why store seen question IDs in `sessionStorage` instead of `localStorage` or SQL?
-- **Auto-freed on tab close:** Closing the browser tab causes the browser itself to destroy `sessionStorage`, preserving user resources cleanly without unload listeners or permanent `localStorage` accumulation.
-- **Legacy cleanup (`readState` Line 34 & `clearSeenQuestionIds` Lines 103, 107):** Both reading seen IDs (`removeKeysByPrefix(localStorage, 'qr_seen_questions_')`) and logging out / expiring `>24h` purge any legacy `localStorage` keys from older app builds alongside current `sessionStorage` entries.
-- **Exhaustion Reset Logic (`Lines 89–95`):** Stored per `(userId, category, difficulty)` bucket (for instance `DSA:MEDIUM`, bounded across the last `MAX_RECORDED_GAMES = 25` game keys). When `recordSeenQuestionIds` detects `cleanIds.some((id) => prevSet.has(id))` (meaning `QuestionService.selectQuestionsWithExclusions` exhausted unseen questions and wrapped cleanly back to random repeats), it resets that bucket to `cleanIds` so a fresh anti-repeat cycle begins automatically.
-
-### [`src/services/useBattleSocket.ts`](../frontend/src/services/useBattleSocket.ts#L1-L190) — STOMP Hook Deep Dive
+### [useBattleSocket.ts](../frontend/src/services/useBattleSocket.ts#L1-L190)
 
 ```mermaid
 stateDiagram-v2
     [*] --> disconnected
-    disconnected --> connecting : "enabled = true + roomCode + valid JWT"
-    connecting --> connected : "STOMP CONNECTED frame + 3 subscriptions active"
-    connected --> reconnecting : "Network offline event OR socket close after 1500ms debounce"
-    reconnecting --> connected : "2500ms reconnect succeeds -> REST joinRoom catch-up"
-    connected --> disconnected : "Room exits WAITING/IN_PROGRESS or component unmounts"
+    disconnected --> connecting : "enabled = true + roomCode + token"
+    connecting --> connected : "STOMP CONNECTED + 3 subscriptions active"
+    connected --> reconnecting : "Browser offline OR closed for 1500ms"
+    reconnecting --> connected : "2500ms retry succeeds"
+    connected --> disconnected : "Match ends or page closes"
 ```
 
 ```typescript
-// frontend/src/services/useBattleSocket.ts (Lines 44-49 & 69-121)
+// frontend/src/services/useBattleSocket.ts (Lines 44-49)
 const onEventRef = useRef(onEvent);
 const onAckRef = useRef(onAck);
 const onWsErrorRef = useRef(onWsError);
@@ -237,57 +234,44 @@ onEventRef.current = onEvent;
 onAckRef.current = onAck;
 onWsErrorRef.current = onWsError;
 ```
+- **Why use `useRef` for callbacks?** React creates new function copies on every redraw. If we put `onEvent` inside the socket's `useEffect` dependencies, the WebSocket would disconnect and reconnect every time a countdown digit ticked! Refs keep one steady connection while always calling the latest handler.
+- **URL setup (`buildWsUrl`, `Lines 16–31`):** Uses `VITE_WS_URL` if set; otherwise builds `wss://` or `ws://` automatically from `VITE_API_BASE_URL` or the current browser host + `/ws`.
+- **Smooth reconnect notices (`Lines 69–87`):** Shows `reconnecting` immediately if the browser fires `'offline'`, or waits `1.5` seconds after an unexpected close so tiny blips do not flash warnings.
+- **Settings (`Lines 89–96`):** Retries every `2500ms`, heartbeats every `10000ms` both ways, sends `Authorization: Bearer <token>` on `CONNECT`.
+- **3 subscriptions (`Lines 103–121`):** `/topic/room/${roomCode}` (`BattleRoomEvent`), `/user/queue/battle` (`BattleSubmissionAck`), `/user/queue/errors` (`{ message }`).
+- **3 send helpers (`Lines 150–187`):** `sendReady(ready)` -> `/app/room/${roomCode}/ready`, `sendStart(excludeQuestionIds?)` -> `/app/room/${roomCode}/start`, `sendAnswer(questionNumber, selectedOption)` -> `/app/room/${roomCode}/answer` (`questionNumber` starts at `1`).
 
-**Why store callbacks in `useRef` instead of putting them in `useEffect(..., [roomCode, token, enabled])` (`Line 148`)?**
-React re-creates handler closures when page state changes. Putting `onEvent` directly in `useEffect` dependencies would run `client.deactivate()` and open a brand-new TCP WebSocket on every toast or countdown change! Keeping mutable refs lets STOMP hold one continuous socket while always calling the latest closures.
-
-**Exact Configuration, Subscriptions & Publishers (`Lines 16–31, 89–189`):**
-- `buildWsUrl()`: Uses `VITE_WS_URL` if set; otherwise replaces `http:`/`https:` on `VITE_API_BASE_URL` or `window.location.host` with `ws://.../ws` or `wss://.../ws`.
-- STOMP `Client`: `reconnectDelay: 2500`, `heartbeatIncoming: 10000`, `heartbeatOutgoing: 10000`, `connectHeaders: { Authorization: \`Bearer \${token}\` }`.
-- Reconnect warning logic (`Lines 69–87`): Sets `reconnecting` immediately on `window` `'offline'` event (`!navigator.onLine`), or waits **`1500ms`** after `onWebSocketClose` (only if `hadConnectedOnce === true`) so brief handshakes do not flash a false warning banner.
-- Active subscriptions: `/topic/room/${roomCode}` (`BattleRoomEvent`), `/user/queue/battle` (`BattleSubmissionAck`), `/user/queue/errors` (`{ message }`).
-- Published STOMP helpers (`Lines 150–187`):
-  - `sendReady(ready)` -> `/app/room/${roomCode}/ready`
-  - `sendStart(excludeQuestionIds?)` -> `/app/room/${roomCode}/start`
-  - `sendAnswer(questionNumber, selectedOption)` -> `/app/room/${roomCode}/answer` (`questionNumber` is 1-based!)
-
-### [`src/services/useQuizControls.ts`](../frontend/src/services/useQuizControls.ts#L1-L100) — Hotkeys & Serialized FIFO Step Queue
-
-- **`useQuizHotkeys` (`Lines 8–43`):** Ignores `ctrlKey`/`metaKey`/`altKey` shortcuts and typing inside `INPUT`/`TEXTAREA`/`SELECT`. Maps `A`–`D` or `1`–`4` to `onSelect(...)`, and `Enter` to `onNext()` when `canNext` is `true`.
-- **`useSerializedStepQueue` (`Lines 49–100`):** Chains clicks sequentially onto `queueRef.current = queueRef.current.then(...)` using `generationRef` cancellation tokens:
-  - When a player clicks `Next Question` on Q1, the UI advances **immediately (`0ms`)** to Q2 already sitting in local memory while `enqueueStep` persists Q1 -> Q2 in strict order on the backend.
-  - If any queued call fails (e.g., network drop or session timeout), `generationRef` increments to invalidate pending queued work cleanly and calls `onFailure` to reconcile authoritative state from REST `getSession` / `getRoom`.
+### [useQuizControls.ts](../frontend/src/services/useQuizControls.ts#L1-L100)
+- **`useQuizHotkeys` (`Lines 8–43`):** Listens for `A–D` or `1–4` (calls `onSelect`) and `Enter` (calls `onNext` when ready). Ignores typing inside text boxes or when holding Ctrl/Meta/Alt.
+- **`useSerializedStepQueue` (`Lines 49–100`):** Keeps a strict one-at-a-time chain of background API saves (`queueRef`). When you click `Next Question`, the screen switches **instantly (`0ms`)** to the next question already in memory, while your previous answer saves safely in the background. If a save fails, `generationRef` stops queued follow-ups and reloads fresh data from the server.
 
 ---
 
-## 8. Every Page Component Line-by-Line
+## 8. All 6 Pages Explained Simply
 
-### 1. [`AuthPage.tsx`](../frontend/src/pages/AuthPage.tsx#L1-L354)
-- **`getPasswordChecks(password, username)` ([`Lines 9–25`](../frontend/src/pages/AuthPage.tsx#L9-L25)):** Checks **`5` rules** (`8–128` chars, upper & lower `A–Z`/`a–z`, digit `0–9`, special character, no spaces) **plus `avoidsUsername`** (`trimmedUser.length < 3 || !password.toLowerCase().includes(trimmedUser)`), matching Spring Boot's `PasswordPolicy` (`[L292–320](../frontend/src/pages/AuthPage.tsx#L292-L320)`).
-- **`portal` (`'user' | 'admin'`, `Line 32`) & `userAction` (`'login' | 'register'`, `Line 33`):** `User Login` sends `expectedRole: 'PLAYER'`; `Admin Login` sends `expectedRole: 'ADMIN'`; Registration navigates cleanly to `'/'` (`Line 70`).
-- **UI Regions:** Split hero (`L85–148`), User/Admin switcher (`L176–209`), password show toggle (`L269–287`), Register/Login toggle (`L334–349`).
+### 1. [AuthPage.tsx](../frontend/src/pages/AuthPage.tsx#L1-L354)
+- Two tabs: `User Login` (`expectedRole: 'PLAYER'`) and `Admin Login` (`expectedRole: 'ADMIN'`). Internal `portal` state is `'user' | 'admin'` (`Line 32`).
+- Register mode shows a live checklist (`getPasswordChecks`, `Lines 9–25`) for **5 rules** (`8–128` chars, upper & lower, number, special char, no spaces) **plus** blocking your username (`3+` chars).
+- On success, navigates to `'/'` (`Line 70`).
 
-### 2. [`DashboardPage.tsx`](../frontend/src/pages/DashboardPage.tsx#L1-L363)
-- **`loadArena` ([`Lines 56–67`](../frontend/src/pages/DashboardPage.tsx#L56-L67)):** Fetches `questionApi.getCategories()` and `battleApi.listRooms()` in parallel via `Promise.all`.
-- **`handleJoinCode` ([`Lines 73–87`](../frontend/src/pages/DashboardPage.tsx#L73-L87)):** Trims/uppercases the room code, executes `battleApi.joinRoom(cleaned)`, and opens `/battle/${joined.roomCode}`.
-- **`handleCreateBattle` ([`Lines 89–107`](../frontend/src/pages/DashboardPage.tsx#L89-L107)):** Calls `battleApi.createRoom({ category, difficulty, questionCount, durationSeconds, maxPlayers })` (`questionCount` presets `[5, 10, 15, 20, 25, 30, 40, 50]`, `BATTLE_DURATION_OPTIONS` `30s–30m` [`L20–29`](../frontend/src/pages/DashboardPage.tsx#L20-L29)) and navigates to `/battle/${room.roomCode}`. *(Note: unseen `excludeQuestionIds` are supplied when the Host clicks Start inside `BattleRoomPage.tsx`, allowing lobby settings to be chosen cleanly first.)*
-- **UI Regions:** Join/Host Builder ([`L143-L269`](../frontend/src/pages/DashboardPage.tsx#L143-L269)), Live Open Lobbies & Active Matches ([`L273-L332`](../frontend/src/pages/DashboardPage.tsx#L273-L332)), How Battle Mode Works rules card ([`L334-L358`](../frontend/src/pages/DashboardPage.tsx#L334-L358)).
+### 2. [DashboardPage.tsx](../frontend/src/pages/DashboardPage.tsx#L1-L363)
+- Loads `questionApi.getCategories()` and `battleApi.listRooms()` together on mount (`Lines 56–67`).
+- Lets you join a room by entering its 6-character code (`Lines 73–87`) or create a new room (`Lines 89–107` calling `battleApi.createRoom`).
+- *(Seen-question IDs are not sent when creating the lobby — they are sent later in `BattleRoomPage` when the host clicks `Start Match Now`.)*
+- Shows open `WAITING` rooms and active matches you already joined (`Lines 273–332`).
 
-### 3. [`PracticePage.tsx`](../frontend/src/pages/PracticePage.tsx#L1-L773)
-- **Helpers ([`Lines 31–49`](../frontend/src/pages/PracticePage.tsx#L31-L49)):** `formatClock` (`MM:SS`) and `getScoreBadgeClasses(score, totalQuestions)` (emerald `>= 75%`, purple `>= 40%`, amber `> 0`, red `0`).
-- **Parallel Launch ([`handleStart`, `Lines 274–303`](../frontend/src/pages/PracticePage.tsx#L274-L303) & `MatchCountdownOverlay` [`Lines 305–314`](../frontend/src/pages/PracticePage.tsx#L305-L314)):** Reads `getSeenQuestionIds(user?.id, effectiveCategory, effectiveDifficulty)` and calls `Promise.all([practiceApi.start(...), startCountdown()])` so unseen selection + DB snapshotting complete behind the `3 -> 2 -> 1` overlay (`stepMs = 550`).
-- **`applyAuthoritativeSession` ([`Lines 96–118`](../frontend/src/pages/PracticePage.tsx#L96-L118)):** Hydrates state, resets queued steps, syncs `displayIndex`, and records received `questionId`s under key `p:${res.sessionId}` (`L108–114`).
-- **`250ms` Deadline Ticker ([`Lines 150–177`](../frontend/src/pages/PracticePage.tsx#L150-L177)):** Reads `session.sessionDeadline` every `250ms`. Once `diffMs <= 0`, waits **`350ms`**, awaits `awaitQueue()`, and calls `practiceApi.getSession(targetSessionId)` so Spring Boot finalizes the session cleanly into `COMPLETED` review mode.
-- **`0ms` Step Queue ([`handleNext`, `Lines 195–265`](../frontend/src/pages/PracticePage.tsx#L195-L265)):** When another card exists in local `questionPool`, increments `displayIndex` immediately and pushes a single `practiceApi.nextQuestion(targetSessionId, choiceToSend)` call to `enqueueStep`; on the final card (`L234–253`), calls `awaitQueue()` before submitting the final `nextQuestion`.
-- **Views:** Invalid `:sessionId` guard (`L324–336`), Hub & CS Bank (`L338–542`, showing `statsMap` accuracy bars + Quick Drill `5Q`), `COMPLETED` review (`L544–670`), Active Play (`L672–772`).
+### 3. [PracticePage.tsx](../frontend/src/pages/PracticePage.tsx#L1-L773)
+- **Helpers (`Lines 31–49`):** `formatClock` (`MM:SS`) and `getScoreBadgeClasses(score, totalQuestions)` (emerald `>= 75%`, purple `>= 40%`, amber `> 0`, red `0`).
+- **Start with countdown (`Lines 274–303`):** Calls `Promise.all([practiceApi.start(...), startCountdown()])` so unseen selection finishes behind the `3 -> 2 -> 1` screen.
+- **Saves seen IDs (`Lines 108–114`):** Records returned question IDs under `p:${res.sessionId}`.
+- **Timer (`Lines 150–177`):** Updates remaining seconds every `250ms` from `session.sessionDeadline`. `350ms` after time runs out, finishes any queued saves and calls `practiceApi.getSession` so the server reveals the review.
+- **Instant Next (`Lines 195–265`):** Steps to the next question right away and sends one `practiceApi.nextQuestion(targetSessionId, choiceToSend)` call via `useSerializedStepQueue`. On the last question, waits for the queue to finish before showing results.
+- **3 views:** Hub & CS Bank with accuracy bars + Quick Drill (`L338–542`), Active Quiz (`L672–772`), and `COMPLETED` Review (`L544–670`).
 
-### 4. [`BattleRoomPage.tsx`](../frontend/src/pages/BattleRoomPage.tsx#L1-L1168)
-- **Visual Helpers ([`Lines 44–147`](../frontend/src/pages/BattleRoomPage.tsx#L44-L147)):** Deterministic user color hashing (`USER_THEMES`, `getUserTheme`), `formatOrdinal`, `formatClock`, `formatDurationLabel`, `renderRankIcon` (Crown `1st`, Medal `2nd`, Award `3rd`), `getScoreBadgeClasses(entry, questionCount)`, `getPodiumCardClasses`.
-- **State Sync (`syncFromState` [`Lines 202–265`](../frontend/src/pages/BattleRoomPage.tsx#L202-L265)):** Keeps local `questions[]` & `currentQuestion` safe while `hasPending()` background `next` saves are in flight (`L209–215`) and records seen IDs (`b:${state.roomCode}:${state.startedAt ?? ''}` [`L238–244`](../frontend/src/pages/BattleRoomPage.tsx#L238-L244)).
-- **STOMP Broadcast Merge (`handleRoomEvent` [`Lines 292–336`](../frontend/src/pages/BattleRoomPage.tsx#L292-L336)):**
+### 4. [BattleRoomPage.tsx](../frontend/src/pages/BattleRoomPage.tsx#L1-L1168)
+- **Color & rank helpers (`Lines 44–147`):** Assigns steady player colors, formats `1st`/`2nd`/`3rd`, formats clocks, and picks crown/medal/award icons.
+- **Keeping your questions safe on room updates (`handleRoomEvent`, `Lines 300–313`):**
   ```typescript
-  // Broadcast updates arrive with viewerUserId=null (questions=[] / currentQuestion=null),
-  // so BattleRoomPage preserves the viewer's own in-memory prompt pool!
   return {
     ...next,
     currentQuestion: next.status === 'IN_PROGRESS' ? prev.currentQuestion : null,
@@ -296,19 +280,16 @@ React re-creates handler closures when page state changes. Putting `onEvent` dir
     review: next.status === 'COMPLETED' ? prev.review : [],
   };
   ```
-  - On `MATCH_STARTED`: launches `beginLaunchSequence()` (`3 -> 2 -> 1`) AND calls `battleApi.joinRoom(normalizedCode)` to fetch this player's spoiler-free `questions[]` (`L315–317`).
-  - On `MATCH_COMPLETED`: cancels countdown (`stopLaunchSequence()`), resets queue, and calls `battleApi.getRoom(normalizedCode)` to load this player's personalized `review[]` (`L318–323`).
-  - Also toasts `PLAYER_DISCONNECTED` (`warn`), `PLAYER_RECONNECTED` (`success`), and `ROOM_CANCELLED` (`error`).
-- **Reconnect Sync & Timeout Fallback ([`Lines 353–381`](../frontend/src/pages/BattleRoomPage.tsx#L353-L381)):**
-  - Whenever `wsStatus === 'connected'` and `isParticipant`, waits for `awaitQueue()` and invokes `battleApi.joinRoom(normalizedCode)` (`L353–360`) to cancel any active `30s` grace timer and recover missed state.
-  - `250ms` clock reads `room.matchDeadline`; if **`diff <= -800ms`** without a STOMP `MATCH_COMPLETED` frame arriving, calls `battleApi.getRoom` automatically (`L370–376`).
-- **Lobby Actions (`Lines 387–455`):** `handleToggleReady` sends over STOMP `sendReady` with REST `battleApi.toggleReady` fallback (`L400–411`). `handleStartMatch` collects `getSeenQuestionIds(...)`, starts countdown, and sends STOMP `sendStart(excludeQuestionIds)` with REST `battleApi.startMatch` fallback (`L413–431`). `handleLeave` and `handleCancel` finish cleanly.
-- **Instant Active Question Flow (`Lines 464–578`):** `handleNextClick` steps `displayIndex` immediately on local `activePool` (`0ms`) and enqueues `battleApi.nextQuestion(normalizedCode, choiceToSend)` via `useSerializedStepQueue` (`L497–525`); on final question awaits queue drain before finishing (`L528–546`).
-- **UI Regions:** Header + `'STOMP Live'`/`'Reconnecting (30s grace)'` badge + `copyCode` (`L580–583`, `L623–674`), reconnect banner (`L713–717`), `WAITING` Lobby (`L722–764`), Active Question stage (`L766–880`, option check `(displayedQuestion.selectedOption ?? selectedOption) === opt` at `L817`), `COMPLETED` 2-or-3-slot `podiumEntries` + Leaderboard (`totalResponseTimeMs ms`) + Question Review (`L617–618`, `L882–1063`), and Right Rail live progress + activity log (`L1075–1162`).
+  - Public room broadcasts arrive with `questions: []` and `review: []` so nothing leaks. This merge updates the leaderboard and room status **without** wiping out the questions already on your screen.
+- **Key events (`Lines 315–333`):** `MATCH_STARTED` starts the `3 -> 2 -> 1` countdown and calls `battleApi.joinRoom` to load your questions. `MATCH_COMPLETED` stops any countdown and calls `battleApi.getRoom` to load your review. `PLAYER_DISCONNECTED`, `PLAYER_RECONNECTED`, and `ROOM_CANCELLED` show toast alerts.
+- **Auto reconnect & timeout backup (`Lines 353–381`):** When `wsStatus` becomes `'connected'`, calls `joinRoom` to catch up on missed updates. Reads `room.matchDeadline` every `250ms`; if it is `800ms` past `00:00` with no finish message yet, fetches `getRoom` over REST.
+- **Lobby & gameplay (`Lines 387–578`):** `handleToggleReady` and `handleStartMatch` try STOMP first and fall back to REST if the socket is offline. `handleStartMatch` attaches `excludeQuestionIds`. `handleNextClick` steps instantly and sends `battleApi.nextQuestion` in the background queue.
+- **Header & views (`Lines 606–1162`):** Shows **`STOMP Live`**, **`Reconnecting (30s grace)`**, or **`Connecting...`**, `WAITING` lobby, active prompt, `COMPLETED` podium (2 slots for 2 players, 3 slots for 3+), full leaderboard (`totalResponseTimeMs ms`), review cards, and right-rail activity log.
 
-### 5. [`AdminPage.tsx`](../frontend/src/pages/AdminPage.tsx#L1-L496)
-- Filters on server via `questionApi.listAdmin(category, difficulty)` (`L69–83`) and locally by keyword with `useMemo` (`L89–98`).
-- Full CRUD modals (`L100–145`, `L377–493`), hard delete (`L147–157` — warns cleanly that past practice/battle snapshots stay intact), multipart CSV import (`L159–174`) showing `totalRows`, `importedCount`, `duplicateCount`, `invalidCount`, plus `invalidRows[]` errors (`L252–271`), and client-generated `quiz-royale-template.csv` Blob download (`L176–195`).
+### 5. [AdminPage.tsx](../frontend/src/pages/AdminPage.tsx#L1-L496)
+- Filters on the server by category/difficulty (`Lines 69–83`) and instantly in memory by search text (`Lines 89–98`).
+- Supports Add, Edit, Hard Delete (warns that old match copies stay safe), CSV upload showing `totalRows`, `importedCount`, `duplicateCount`, `invalidCount`, and `invalidRows[]`, plus a browser-generated `quiz-royale-template.csv` download (`Lines 176–195`).
 
-### 6. [`SocketTestPage.tsx`](../frontend/src/pages/SocketTestPage.tsx#L1-L146)
-- Standalone `@stomp/stompjs` `Client` (`L23–58`, `reconnectDelay: 3000`) subscribing to `/topic/pong` and `/user/queue/reply`, sending JSON `{ message }` to `/app/ping` and `/app/ping/private` (`L60–66`), using `Date.now() + Math.random()` (`L35`, `L42`) so rapid diagnostic clicks never collide in React list keys.
+### 6. [SocketTestPage.tsx](../frontend/src/pages/SocketTestPage.tsx#L1-L146)
+- Opens its own simple STOMP client (`reconnectDelay: 3000`), subscribes to `/topic/pong` and `/user/queue/reply`, and sends `{ message }` to `/app/ping` or `/app/ping/private`.
+- Uses `Date.now() + Math.random()` (`Lines 35, 42`) so fast repeated clicks never share React list keys.

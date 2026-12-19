@@ -1,128 +1,137 @@
 # Quiz Royale
 
-**Quiz Royale** is a full-stack Computer Science practice and real-time multiplayer quiz battle platform built with **Java 25 + Spring Boot 4.2** and **React 19 + TypeScript + Vite 6 + Tailwind CSS v4**.
+**Quiz Royale** is a Computer Science quiz website with two ways to play:
+- **Solo Practice:** Study on your own, timed or untimed, and review every answer with an explanation at the end.
+- **Multiplayer Battle:** Create a private room, share a 6-character code, and race other players in real time.
 
-Every design choice across this repository is documented step-by-step from zero prior Spring Boot or WebSocket experience in [docs/](docs/00-BEGINNER-SPRINGBOOT-AND-WEBSOCKETS.md), including line-by-line file guides, real code examples, Mermaid diagrams, and explicit **Why Used vs. Why Not Alternatives** explanations.
+The project is split into two apps:
+- **`backend/`** — built with **Java 25** and **Spring Boot 4.2** (handles accounts, questions, timers, scoring, database storage, and live room updates).
+- **`frontend/`** — built with **React 19**, **TypeScript**, **Vite 6**, and **Tailwind CSS v4** (the screens players see in the browser).
 
----
-
-## Key Features
-
-- **Stateless JWT Authentication & Dual-Portal Role Access (`PLAYER` / `ADMIN`):** BCrypt password hashing with random per-user salt, 4-layer strong password enforcement, HMAC-signed 24h JWT tokens, and role-isolated endpoints (`/api/admin/**` requires `ROLE_ADMIN`).
-- **1,000 Curated Seed Questions (`111–112` per CS Subject) + Admin CRUD & CSV Import:** Balanced across 9 subjects (`DSA`, `JAVA`, `PYTHON`, `CPP`, `OOPS`, `DBMS`, `OPERATING_SYSTEMS`, `COMPUTER_NETWORKS`, `SYSTEM_DESIGN`) and 3 difficulties (`EASY`, `MEDIUM`, `HARD`), plus client CSV template download and 1-query deduplicated batch CSV upload.
-- **Solo Practice Mode:** Whole-session `TIMED` (`30s–30m`) or `UNTIMED` drills (`3–50` questions), concurrent `3 -> 2 -> 1` launch countdown running unseen-first non-repeating selection (`seenQuestions.ts` in tab-scoped `sessionStorage`), `0ms` option toggling, background-saved `Next Question` progression, snapshot-isolated reviews unlocked at completion, and cumulative per-subject accuracy stats.
-- **Live Multiplayer Battle Rooms:** 6-character collision-free room codes, STOMP-over-WebSocket pub/sub broadcasts (`/ws`), synchronized `3 -> 2 -> 1` launch countdown, self-paced `Next Question` backed by a serialized FIFO queue, flat `+100` pts per correct answer hidden until completion, 3-tier tie-breaker rankings, `30s` multi-tab-safe disconnect grace recovery, `256` striped room locks, and automatic cleanup.
-- **Modern UI & Diagnostics:** Light and Dark themes (no initial flash), keyboard shortcuts (`A–D` / `1–4` / `Enter`), and `/socket-test` STOMP diagnostics bench.
+Every file in this repository is explained in simple, plain English in [docs/](docs/00-BEGINNER-SPRINGBOOT-AND-WEBSOCKETS.md). You do **not** need to know Spring Boot or WebSockets before reading.
 
 ---
 
-## System Topology
+## What the App Does
+
+- **Accounts and Roles (`PLAYER` and `ADMIN`):** Players sign up with a strong password. The backend scrambles passwords with BCrypt before saving them and gives each signed-in user a 24-hour login token (JWT). Only `ADMIN` accounts can add, edit, delete, or upload questions.
+- **1,000 Starter Questions Across 9 CS Topics:** Covers `DSA`, `JAVA`, `PYTHON`, `CPP`, `OOPS`, `DBMS`, `OPERATING_SYSTEMS`, `COMPUTER_NETWORKS`, and `SYSTEM_DESIGN`, evenly spread across `EASY`, `MEDIUM`, and `HARD` (`112` in DSA and `111` in each of the other 8 topics). Admins can also download a sample CSV file and upload more questions in bulk.
+- **Solo Practice Mode:** Pick 3 to 50 questions, choose `TIMED` (30 seconds to 30 minutes) or `UNTIMED`, and answer at your own pace. A brief `3 -> 2 -> 1` screen plays while the backend picks questions you have not seen yet in this browser tab. Moving to the next question feels instant because the answer saves in the background. Right answers, scores, and explanations appear only when the session ends. Your overall accuracy per subject is saved permanently.
+- **Live Multiplayer Battle Rooms:** Create a room with a 6-character code and invite friends (2 to 8 players). Once everyone marks Ready, the host starts the match and everyone sees a `3 -> 2 -> 1` countdown. Each correct answer earns `+100` points (hidden until the end). Ties break by faster total answer time. If someone loses internet for a few seconds, they get a 30-second window to reconnect without losing their progress.
+- **Extra Touches:** Light and dark themes (no white flash on refresh), keyboard shortcuts (`A–D` or `1–4` to pick an option, `Enter` to go next), and a `/socket-test` page to test live WebSocket messages by hand.
+
+---
+
+## How the Pieces Connect
 
 ```mermaid
 flowchart LR
-    B["Browser Client (React 19 + TS + Vite)"] -->|"HTTP REST /api/* (Bearer JWT)"| SEC["SecurityConfig + Controllers"]
-    B -->|"WebSocket /ws (STOMP CONNECT JWT)"| WS["WebSocketConfig + JwtStompAuthInterceptor"]
-    SEC --> SVC["6 Services + PasswordPolicy"]
+    B["Browser (React App)"] -->|"Normal API requests (/api/*)"| SEC["Security Check + REST Controllers"]
+    B -->|"Live connection (/ws)"| WS["WebSocket Setup + Login Check"]
+    SEC --> SVC["Services (Rules, Timers, Scores)"]
     WS --> SVC
-    SVC -->|"Broker /topic & /user/queue"| WS
-    SVC -->|"JPA / HikariCP (open-in-view=false)"| DB["H2 Memory (Dev) / PostgreSQL (Prod)"]
+    SVC -->|"Live updates to rooms and users"| WS
+    SVC -->|"Save and read data"| DB["Database (H2 local / PostgreSQL online)"]
 ```
+
+- **Normal API requests (`/api/*`):** Used for logging in, fetching questions, creating rooms, and saving answers.
+- **Live connection (`/ws`):** Stays open so the server can push room updates right away when someone joins, toggles Ready, disconnects, or finishes.
 
 ---
 
-## Repository Structure (Every Source Folder)
+## Folder Guide
 
 ```text
 Quiz Royale/
-├── README.md                              # Overview, setup, and documentation index
-├── .gitignore / .gitattributes            # Secret exclusion + cross-OS LF/CRLF rules
-├── backend/                               # Java 25 + Spring Boot 4.2 REST & STOMP server
-│   ├── build.gradle / settings.gradle     # Gradle 9.9.2 build configuration (Java 25 + Boot 4.2.0)
-│   ├── Dockerfile / .dockerignore         # Multi-stage JDK builder -> non-root JRE runtime image
-│   ├── .env.example                       # Documented production backend environment variables
+├── README.md                              # Project overview, setup, and doc links
+├── .gitignore / .gitattributes            # Files Git ignores + line-ending rules
+├── backend/                               # Java 25 + Spring Boot 4.2 server
+│   ├── build.gradle / settings.gradle     # Project name, Java version, and libraries
+│   ├── Dockerfile / .dockerignore         # Steps to package the backend for cloud hosting
+│   ├── .env.example                       # Sample list of production settings
 │   ├── src/main/java/com/quizroyale/quiz_royale/
-│   │   ├── QuizRoyaleApplication.java     # Boot entry point (@SpringBootApplication + @EnableScheduling)
-│   │   ├── config/                        # DatabaseUrlConfig, PostgresUrlNormalizer, SecurityConfig, WebSocketConfig, DataInitializer, GlobalExceptionHandler
-│   │   ├── controllers/                   # AuthController, UserController, QuestionController, AdminQuestionController, PracticeController, BattleController, BattleWebSocketController, WebSocketPingController
-│   │   ├── dto/                           # 27 immutable Java record contracts (user, question, practice, battle, websocket)
-│   │   ├── entities/                      # 9 JPA SQL tables (User, Question, PracticeSession, PracticeQuestion, UserCategoryStats, BattleRoom, BattleParticipant, BattleQuestion, BattleAnswer)
-│   │   ├── repositories/                  # 8 Spring Data JPA interfaces with custom JPQL / @EntityGraph queries
-│   │   └── services/                      # 6 @Service beans (User, Jwt, Question, QuestionImport, Practice, Battle) + PasswordPolicy helper
+│   │   ├── QuizRoyaleApplication.java     # Starting point that boots the server
+│   │   ├── config/                        # Startup setup (database URL, login rules, WebSocket, CSV seed, error format)
+│   │   ├── controllers/                   # 8 files that receive HTTP and WebSocket requests
+│   │   ├── dto/                           # 27 small Java records defining request and response JSON shapes
+│   │   ├── entities/                      # 9 classes mapped to 9 database tables
+│   │   ├── repositories/                  # 8 interfaces that read and write those tables
+│   │   └── services/                      # 6 service classes + PasswordPolicy (all app rules)
 │   ├── src/main/resources/
-│   │   ├── application.properties         # Local H2 dev settings (auto-seeds 1,000 test questions)
-│   │   ├── application-prod.properties    # PostgreSQL prod settings (SEED_QUESTIONS=false default)
+│   │   ├── application.properties         # Local dev settings (in-memory H2 + 1,000 starter questions)
+│   │   ├── application-prod.properties    # Cloud production settings (PostgreSQL)
 │   │   └── data/                          # questions-seed.csv (1,000 rows) & quiz-royale-template.csv (9 rows)
 │   └── src/test/java/com/quizroyale/quiz_royale/
-│       └── ...                            # 16 automated test suites (91 tests: unit, @DataJpaTest, MockMvc, live STOMP WebSocket)
-├── frontend/                              # React 19 + TypeScript 5.8 + Vite 6 + Tailwind v4 SPA
-│   ├── index.html / vite.config.ts        # Zero-flash theme boot script + local /api & /ws dev proxy
-│   ├── package.json / tsconfig.json       # Strict TypeScript + dependencies (@stomp/stompjs, react-router-dom, lucide-react)
-│   ├── vercel.json / .env.example         # SPA route rewrite to /index.html + build-time VITE_* docs
+│       └── ...                            # 16 test files (91 automated checks)
+├── frontend/                              # React 19 + TypeScript + Vite 6 browser app
+│   ├── index.html / vite.config.ts        # Theme setup script + local proxy to backend :8080
+│   ├── package.json / tsconfig.json       # Frontend libraries and TypeScript rules
+│   ├── vercel.json / .env.example         # Cloud routing rule + sample backend URL setting
 │   └── src/
-│       ├── main.tsx / App.tsx             # Route guards (RequireAuth) + Theme/Auth providers
-│       ├── styles/index.css               # Tailwind v4 custom dark selector & typography tokens
-│       ├── types/api.ts                   # Exact TypeScript mirrors of all backend DTO contracts
-│       ├── components/                    # ui.ts, Navbar.tsx, ToastBanner.tsx, MatchCountdownOverlay.tsx
-│       ├── context/                       # AuthContext.tsx, ThemeContext.tsx
-│       ├── services/                      # api.ts, seenQuestions.ts, useBattleSocket.ts, useQuizControls.ts
-│       └── pages/                         # AuthPage.tsx, DashboardPage.tsx, PracticePage.tsx, BattleRoomPage.tsx, AdminPage.tsx, SocketTestPage.tsx
-└── docs/                                  # Beginner-to-advanced system handbook (00 through 06)
+│       ├── main.tsx / App.tsx             # Startup, page routes, and login/admin guards
+│       ├── styles/index.css               # Fonts, colors, and dark mode setup
+│       ├── types/api.ts                   # TypeScript copies of backend data shapes
+│       ├── components/                    # Shared UI pieces (Navbar, ToastBanner, 3-2-1 countdown, styles)
+│       ├── context/                       # Logged-in user state (AuthContext) + theme state (ThemeContext)
+│       ├── services/                      # API calls, seen-question memory, WebSocket hook, hotkeys & queue
+│       └── pages/                         # 6 screens (Auth, Dashboard, Practice, BattleRoom, Admin, SocketTest)
+└── docs/                                  # Step-by-step learning guides (00 through 06)
 ```
 
 ---
 
-## Learning Roadmap (`docs/00` through `docs/06`)
+## Documentation Reading Order (`docs/00` to `docs/06`)
 
-Start from `00` if Spring Boot or WebSockets are new to you, then read sequentially through `06`:
+If Spring Boot or WebSockets are new to you, start at **00** and read in order:
 
-| Guide | What You Will Learn (Zero Unexplained Jargon, Zero Analogies) |
+| Guide | What You Will Learn |
 |---|---|
-| **[00 — Beginner Guide: Java 25, Spring Boot, SQL & WebSockets](docs/00-BEGINNER-SPRINGBOOT-AND-WEBSOCKETS.md)** | Spring IoC/Beans, constructor DI vs `@Autowired`, Gradle vs Maven, Tomcat thread pool vs NIO `Poller`, Java `record` / `Optional` / `volatile` / locks, BCrypt + JWT math, raw WebSocket HTTP `101 Upgrade` vs STOMP frames, `SimpleBroker`, `ChannelInterceptor`, `Principal`, heartbeats, and end-to-end Battle sequence |
-| **[01 — Backend Architecture, Startup, Security & CSV Pipeline](docs/01-ARCHITECTURE-AND-FLOW.md)** | Full system diagram, 6-phase boot order, `build.gradle` & `application*.properties` line by line, `DatabaseUrlConfig` + `PostgresUrlNormalizer`, `SecurityConfig` & `JwtAuthenticationFilter`, `JwtService`, `WebSocketConfig`, `DataInitializer`, `QuestionImportService` CSV quote parser, `GlobalExceptionHandler`, and architecture trade-offs |
-| **[02 — Database Schema, Entities & Repository Queries](docs/02-DATABASE-ERD.md)** | Full 9-table Mermaid ERD, column-by-column inspection of all 9 entities, Snapshot Pattern without FK constraints, `open-in-view=false`, `@EntityGraph`, `JOIN FETCH`, `orphanRemoval`, all 8 repositories, auto-cleanup hygiene vs `24h` JWT, and real SQL query traces |
-| **[03 — Complete REST API, STOMP Channels, DTOs & Services](docs/03-API-AND-WEBSOCKET-REFERENCE.md)** | Every REST route across all 6 HTTP controllers, every STOMP destination across both WebSocket controllers, full JSON payloads, all 27 DTO records with `@Valid` rules, `BattleRoom` & `PracticeSession` state diagrams, and method-by-method breakdown of all 7 service files |
-| **[04 — Frontend, TypeScript Course & UI Architecture](docs/04-FRONTEND-AND-REALTIME-GUIDE.md)** | TypeScript from scratch using Quiz Royale code, Tailwind v4 + zero-flash theme boot, `AuthContext` JWT lifecycle, `apiFetch` `FormData` upload handling, `useBattleSocket` callback refs & reconnect timer, `seenQuestions` `sessionStorage` tracker, `useSerializedStepQueue`, `MatchCountdownOverlay`, and all 6 pages line by line |
-| **[05 — Testing Suite, Docker & Production Cloud Deployment](docs/05-DEPLOYMENT-GUIDE.md)** | Why Vercel + Backend Docker + Cloud PostgreSQL (and why not frontend Nginx or serverless backends), multi-stage `Dockerfile`, `.dockerignore`, `.gitattributes`, all 16 test suites (`91` tests), step-by-step Neon/Render/Railway/Vercel deploy, env vars, and troubleshooting |
-| **[06 — Real-Time Practice & Battle Engine Deep Dive](docs/06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md)** | Deep code walkthrough of `PracticeService` (`324` lines) & `BattleService` (`1,410` lines): `256` striped locks, `TransactionTemplate` vs `@Transactional`, `4`-thread daemon scheduler, broadcast `viewerUserId = null` isolation, `30s` disconnect grace recovery, and millisecond 2-player & 4-player battle timelines |
+| **[00 — Beginner Guide](docs/00-BEGINNER-SPRINGBOOT-AND-WEBSOCKETS.md)** | What Java 25, Spring Boot, databases, JWT tokens, and WebSockets/STOMP do, starting from zero. |
+| **[01 — Backend Architecture & Startup](docs/01-ARCHITECTURE-AND-FLOW.md)** | How the backend boots, checks logins, handles errors, connects to PostgreSQL, and reads uploaded CSV files. |
+| **[02 — Database Tables & Queries](docs/02-DATABASE-ERD.md)** | All 9 tables, why questions are copied into each match, how old rows auto-delete, and all 8 repositories. |
+| **[03 — API & WebSocket Reference](docs/03-API-AND-WEBSOCKET-REFERENCE.md)** | Every URL, every live message channel, sample JSON data, all 27 DTOs, and a summary of all 7 service files. |
+| **[04 — Frontend & TypeScript Guide](docs/04-FRONTEND-AND-REALTIME-GUIDE.md)** | React hooks and TypeScript basics, how API calls and live sockets stay stable, and what each of the 6 pages does. |
+| **[05 — Testing, Docker & Deployment](docs/05-DEPLOYMENT-GUIDE.md)** | How the 91 tests work, how the Dockerfile builds the backend, and how to deploy on Vercel, Render/Railway, and PostgreSQL. |
+| **[06 — Practice & Battle Deep Dive](docs/06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md)** | How Practice and Battle actually run step by step, how simultaneous answers stay safe, and how 30s reconnect recovery works. |
 
 ---
 
-## Quick Start (Local Development)
+## Quick Start (Run on Your Computer)
 
-### Prerequisites
-- **Java 25 JDK** (`java -version`)
-- **Node.js 20+ & npm** (`node -v`, `npm -v`)
+### You Need
+- **Java 25 JDK** (check with `java -version`)
+- **Node.js 20 or newer** and **npm** (check with `node -v` and `npm -v`)
 
-### 1. Start the Backend (Port `8080`, In-Memory H2 Database)
+### 1. Start the Backend (Port `8080`)
 ```powershell
 cd "E:\Quiz Royale\backend"
 .\gradlew.bat bootRun
 ```
-Wait until Spring logs that Tomcat started on port `8080`. `DataInitializer` automatically seeds `admin` / `admin123` (`ADMIN`) and `1,000` curated questions (`112` DSA + `111` each in the other 8 subjects).
+Wait until you see Tomcat started on port `8080`. The app automatically creates an `ADMIN` account (`admin` / `admin123`) and loads `1,000` starter questions into memory.
 
-### 2. Start the Frontend (Port `5173`, Auto-Proxies `/api` and `/ws` to `8080`)
+### 2. Start the Frontend (Port `5173`)
 ```powershell
 cd "E:\Quiz Royale\frontend"
 npm.cmd install
 npm.cmd run dev
 ```
-Open [http://localhost:5173](http://localhost:5173).
+Open [http://localhost:5173](http://localhost:5173). In local mode, Vite forwards `/api` and `/ws` calls straight to port `8080` for you.
 
-### 3. Run Verification Suite
+### 3. Run the Checks
 ```powershell
-# Backend: 91 tests across 16 suites (Unit, @DataJpaTest, MockMvc, Live STOMP WebSocket)
+# Backend: runs all 91 automated tests across 16 test files
 cd "E:\Quiz Royale\backend"
 .\gradlew.bat clean test
 
-# Frontend: strict TypeScript check + Vite production bundle
+# Frontend: checks TypeScript types and builds production files
 cd "E:\Quiz Royale\frontend"
 npm.cmd run build
 ```
 
 ---
 
-## Production Strategy Summary
+## How It Runs Online (Production Overview)
 
-- **Frontend (`frontend/` on Vercel):** Vite compiles React into static assets inside `dist/`. Chrome downloads and runs that JS directly; `frontend/vercel.json` rewrites client routes back to `/index.html`, and `VITE_API_BASE_URL` points REST and WebSocket traffic (`wss://`) straight to the backend container.
-- **Backend (`backend/Dockerfile` on Render / Railway):** An always-on multi-stage Java 25 container holding `/ws` WebSocket connections, `SimpleBroker`, `256` room locks, and `battle-scheduler` daemon timers, running under a dedicated non-root `appuser` user (`SPRING_PROFILES_ACTIVE=prod`).
-- **Database (Managed Cloud PostgreSQL — Neon / Supabase / Render):** Persistent external storage separated from container lifecycles, connected over TLS (`sslmode=require`) with HikariCP (`open-in-view=false`) and auto-normalized JDBC URLs (`DatabaseUrlConfig`).
+- **Frontend on Vercel:** Runs the built static files from `frontend/dist/`. `vercel.json` sends page refreshes back to `index.html`, and `VITE_API_BASE_URL` tells the browser where the backend lives.
+- **Backend on Render or Railway (Docker):** Stays running so it can hold open `/ws` live connections, room timers, and locks. Built from `backend/Dockerfile` with `SPRING_PROFILES_ACTIVE=prod`.
+- **Database on Managed PostgreSQL (Neon, Supabase, Render, or Railway):** Keeps user accounts, questions, and lifetime stats saved permanently outside the backend container.

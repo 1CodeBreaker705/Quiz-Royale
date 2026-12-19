@@ -1,56 +1,56 @@
-# 05 — Automated Testing, Docker & Production Deployment Guide
+# 05 — Testing, Docker & Putting the App Online
 
-> **Who this guide is for:** Developers running Quiz Royale's automated test suite locally, learning how Spring Boot test slices (`Mockito`, `@DataJpaTest`, `@SpringBootTest` + `WebSocketStompClient`) work from zero, inspecting the multi-stage Docker build line by line, or deploying Quiz Royale across **Vercel** (frontend), **Render / Railway** (backend Docker container), and **Managed Cloud PostgreSQL** (`Neon` / `Render` / `Supabase` / `Railway`). Zero analogies anywhere.
+> **What this guide covers:** How our **91 automated tests** work, how `backend/Dockerfile` packages the server, how dev and production settings differ, and how to host Quiz Royale on **Vercel** (frontend), **Render / Railway** (backend), and **Managed PostgreSQL** (database).
 >
-> **Previous:** [Frontend & Realtime STOMP Guide](./04-FRONTEND-AND-REALTIME-GUIDE.md) · **Next:** [Real-Time Practice & Battle Deep Dive](./06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md)
+> Written in short, plain sentences with **no analogies**. Previous: [04 — Frontend & TypeScript Guide](./04-FRONTEND-AND-REALTIME-GUIDE.md) · Next: [06 — Practice & Battle Deep Dive](./06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md)
 
 ---
 
 ## Table of Contents
 
-1. [Production Topology & Architecture](#1-production-topology--architecture)
-2. [Why This Deployment Stack & Why Not Alternatives](#2-why-this-deployment-stack--why-not-alternatives)
-3. [Docker, Git & Environment Configs Inspected Line-by-Line](#3-docker-git--environment-configs-inspected-line-by-line)
-4. [Dev vs Production Properties Side-by-Side (`application.properties` vs `application-prod.properties`)](#4-dev-vs-production-properties-side-by-side-applicationproperties-vs-application-prodproperties)
-5. [Testing From Zero & All 16 Automated Suites (`91` Tests)](#5-testing-from-zero--all-16-automated-suites-91-tests)
-6. [Step-by-Step Cloud Deployment (Managed PostgreSQL + Render/Railway + Vercel)](#6-step-by-step-cloud-deployment-managed-postgresql--renderrailway--vercel)
-7. [Self-Hosted Linux VPS Option (Single Container + Reverse Proxy)](#7-self-hosted-linux-vps-option-single-container--reverse-proxy)
-8. [Verification Checklist & Troubleshooting Matrix](#8-verification-checklist--troubleshooting-matrix)
+1. [How the Live App Is Hosted](#1-how-the-live-app-is-hosted)
+2. [Why We Chose This Setup (and Not Alternatives)](#2-why-we-chose-this-setup-and-not-alternatives)
+3. [Docker, Git & Environment Files](#3-docker-git--environment-files)
+4. [Local Dev vs Production Settings](#4-local-dev-vs-production-settings)
+5. [How the 91 Automated Tests Work (All 16 Files)](#5-how-the-91-automated-tests-work-all-16-files)
+6. [Step-by-Step Cloud Deploy](#6-step-by-step-cloud-deploy)
+7. [Self-Hosted VPS Option](#7-self-hosted-vps-option)
+8. [Checks & Common Problems](#8-checks--common-problems)
 
 ---
 
-## 1. Production Topology & Architecture
+## 1. How the Live App Is Hosted
 
-In local development, Vite runs on `:5173`, proxies `/api` and `/ws` to Spring Boot on `:8080`, and Spring Boot runs against an in-memory H2 database. In production, those three responsibilities split cleanly across managed services tuned for each role:
+Locally, everything runs on your computer (Vite on `:5173`, Spring Boot on `:8080`, H2 database in RAM). Online, each piece runs on a service built for that job:
 
 ```mermaid
 flowchart LR
-    Browser["User Browser (React 19 SPA + STOMP Client)"] -->|"HTTPS GET static JS/CSS/HTML"| Vercel["Vercel Edge CDN (frontend/dist + vercel.json SPA rewrite)"]
-    Browser -->|"HTTPS REST + Bearer JWT (/api/*)"| Backend["Docker Container on Render/Railway (Spring Boot JAR :$PORT)"]
-    Browser -->|"WSS Full-Duplex STOMP (/ws)"| Backend
-    Backend -->|"PostgresUrlNormalizer + JDBC SSL (?sslmode=require)"| Postgres["Managed PostgreSQL (9 tables, persistent storage)"]
+    Browser["User Browser (React App)"] -->|"Loads site files (HTTPS)"| Vercel["Vercel (frontend/dist + vercel.json)"]
+    Browser -->|"API requests + JWT (/api/*)"| Backend["Render or Railway Docker (Spring Boot :$PORT)"]
+    Browser -->|"Live WebSocket (/ws)"| Backend
+    Backend -->|"Encrypted SQL (?sslmode=require)"| Postgres["Managed PostgreSQL (9 tables)"]
 ```
 
 ---
 
-## 2. Why This Deployment Stack & Why Not Alternatives
+## 2. Why We Chose This Setup (and Not Alternatives)
 
-| Decision in Quiz Royale | Alternative Rejected | Technical Reason for Choice |
+| Choice Used | Why We Used It | Why Not the Alternative |
 | --- | --- | --- |
-| **Separate Vercel Static Host for `frontend/`** | **Nginx container serving `dist/` or bundling JS into Spring `static/`** | Hosting compiled Vite outputs on Vercel serves hashed JS/CSS from global CDN edges with zero backend CPU load, isolates UI deploys from Java container rebuilds, and handles SPA history rewrites cleanly in `vercel.json`. |
-| **Always-On Docker JVM Container (Render / Railway)** | **Serverless Functions (AWS Lambda / Vercel Functions)** | STOMP rooms hold long-lived TCP WebSockets, an in-memory `SimpleBroker` subscriber registry, a `4`-thread daemon `battle-scheduler`, and `256` per-room JVM locks. Stateless functions freeze/destroy process memory after HTTP completion and cannot preserve WebSockets or match timeout futures. |
-| **Managed Cloud PostgreSQL (`prod` profile)** | **H2 file/memory DB in production** | H2 in-memory wipes every container restart, and ephemeral container local filesystems disappear on redeploy unless attached to paid persistent disks. Cloud PostgreSQL separates durable relational storage over TLS (`?sslmode=require`). |
-| **Two-Stage `Dockerfile` (`25-jdk` -> `25-jre`)** | **Single-stage JDK image** | Compiling inside `eclipse-temurin:25-jdk` and copying only `*-SNAPSHOT.jar` into `eclipse-temurin:25-jre` drops compilers, Gradle wrapper caches, and Java sources from the runtime image while executing as non-root `appuser`. |
-| **`Bearer` JWT Auth across separate domains** | **Same-site `httpOnly` session cookies** | `*.vercel.app` and `*.onrender.com` live on separate root domains where cross-site cookies encounter browser privacy blocks and CSRF issues; explicit `Authorization: Bearer <token>` headers work uniformly in REST `fetch` and STOMP `CONNECT`. |
+| **Frontend on Vercel** | Free global hosting for built static files. UI updates deploy separately from Java backend updates. | **Serving frontend from Nginx or inside Spring Boot:** Extra server work and slower rebuilds just to change a button. |
+| **Always-on Docker server (Render / Railway)** | Battle rooms need open WebSocket connections, room locks, and active timers inside server memory. | **Serverless functions (AWS Lambda / Vercel Functions):** They shut down right after each request, so they cannot hold live WebSockets or countdown timers. |
+| **Managed PostgreSQL** | Keeps user accounts, questions, and stats safe across restarts and redeploys. | **H2 in production:** Wipes on every restart and does not safely survive cloud container resets. |
+| **2-stage `Dockerfile` (`25-jdk` -> `25-jre`)** | Builds the app in Stage 1, then copies only the final `.jar` into a smaller Stage 2 image running as a non-root user. | **Single JDK image:** Larger image carrying build tools and source code you do not need at runtime. |
+| **JWT `Bearer` header** | Frontend (`vercel.app`) and backend (`onrender.com`) live on different domains. Sending the token in headers works for both REST and WebSockets. | **Cookies across domains:** Browsers often block third-party cookies. |
 
 ---
 
-## 3. Docker, Git & Environment Configs Inspected Line-by-Line
+## 3. Docker, Git & Environment Files
 
-### 3.1 Multi-Stage Build — [`backend/Dockerfile`](../backend/Dockerfile#L1-L29)
+### 3.1 [backend/Dockerfile](../backend/Dockerfile#L1-L29)
 
 ```dockerfile
-# Stage 1: Build executable JAR with Gradle
+# Stage 1: Build the runnable JAR file
 FROM eclipse-temurin:25-jdk AS builder
 WORKDIR /app
 
@@ -62,7 +62,7 @@ RUN chmod +x gradlew && ./gradlew dependencies --no-daemon
 COPY src src
 RUN ./gradlew bootJar -x test --no-daemon
 
-# Stage 2: Minimal Java 25 Runtime Image
+# Stage 2: Smaller runtime image
 FROM eclipse-temurin:25-jre
 WORKDIR /app
 
@@ -75,141 +75,131 @@ EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "app.jar"]
 ```
 
-**Why each instruction exists:**
-- **Dependency Layer Split (`Lines 7–10` before `Lines 12–13`):** Docker caches layers top-down. Copying `build.gradle`, `settings.gradle`, and `gradle/` and resolving dependencies *before* `COPY src src` means changing `.java` application code reuses all cached Maven Central JARs instead of re-downloading Spring Boot on every cloud deploy.
-- **`-x test` (`Line 13`):** Cloud image assembly runs `./gradlew bootJar -x test --no-daemon` because running the full integration suite happens in local/CI checks (`./gradlew test`), keeping container builds fast.
-- **Unprivileged User `appuser` (`Lines 21–26`):** Even if an exploit compromises a library inside the JVM, the container process runs without Linux `root` privileges.
+Line-by-line:
+- **Lines 4–10:** Copies only the Gradle files first and downloads libraries. Docker saves this step, so changing Java code later does **not** re-download everything from scratch.
+- **Lines 12–13:** Copies `src` and builds one runnable `.jar`. `-x test` skips re-running tests here because we run `./gradlew test` beforehand.
+- **Lines 18–26:** Starts from the smaller Java runtime image (`25-jre`), creates a restricted user (`appuser`), copies only `app.jar`, and runs as `appuser` instead of Linux `root`.
+- **Lines 27–29:** Documents port `8080` and runs `java -jar app.jar`.
 
-### 3.2 Build Ignore, Git Line-Ending & SPA Rewrite Files
-- **[`backend/.dockerignore`](../backend/.dockerignore#L1-L10):** Excludes `.gradle/`, `build/`, `bin/`, `.idea/`, `.vscode/`, `*.iml`, `out/`, `.env`, `.env.*` while keeping `!.env.example` so local Windows Gradle artifacts and secret keys never enter Docker images.
-- **[`.gitignore`](../.gitignore#L1-L28):** Ignores build/IDE outputs and `.env*` secrets, explicitly un-ignoring `!backend/gradle/wrapper/gradle-wrapper.jar` (`L6`) and `!.env.example` (`L16, L19`) so fresh checkouts can always execute `./gradlew`.
-- **[`.gitattributes`](../.gitattributes#L1-L4):** Forces LF (`\n`) on `backend/gradlew` and `*.sh` (`L1–2`), CRLF (`\r\n`) on Windows `*.bat` (`L3`), and binary handling on `*.jar` (`L4`). Without `eol=lf` on `gradlew`, Windows Git checkouts can emit `\r\n`, causing Linux Docker `RUN ./gradlew` to fail with `not found`.
-- **[`frontend/vercel.json`](../frontend/vercel.json#L1-L8):** Rewrites every path (`/(.*)`) to `/index.html` so refreshing deep routes like `/battle/K7M2P9` resolves through React Router instead of `404`.
-- **[`frontend/.env.example`](../frontend/.env.example#L1-L5) & [`backend/.env.example`](../backend/.env.example#L1-L27):** Reference templates for all required production env variables.
+### 3.2 Other Key Config Files
+- **[backend/.dockerignore](../backend/.dockerignore#L1-L10):** Keeps local build folders (`.gradle/`, `build/`, `bin/`, IDE files) and `.env` secrets out of Docker images. Keeps `.env.example`.
+- **[.gitignore](../.gitignore#L1-L28):** Ignores build outputs, `node_modules/`, `dist/`, and secret `.env` files. Explicitly keeps `!backend/gradle/wrapper/gradle-wrapper.jar` (`Line 6`) so `./gradlew` always works after cloning.
+- **[.gitattributes](../.gitattributes#L1-L4):** Forces Linux line endings (`LF`) on `backend/gradlew` and `*.sh`, and Windows line endings (`CRLF`) on `*.bat`. Without this, Windows checkouts can break `RUN ./gradlew` inside Linux Docker containers.
+- **[frontend/vercel.json](../frontend/vercel.json#L1-L8):** Sends every route (`/(.*)`) to `/index.html` so refreshing `/battle/K7M2P9` does not return `404`.
+- **[backend/.env.example](../backend/.env.example#L1-L27) & [frontend/.env.example](../frontend/.env.example#L1-L5):** Sample lists of all settings needed online.
 
 ---
 
-## 4. Dev vs Production Properties Side-by-Side (`application.properties` vs `application-prod.properties`)
+## 4. Local Dev vs Production Settings
 
-| Key / Setting | Dev Default ([`application.properties`](../backend/src/main/resources/application.properties#L1-L71)) | Production (`SPRING_PROFILES_ACTIVE=prod`, [`application-prod.properties`](../backend/src/main/resources/application-prod.properties#L1-L44)) |
+| Setting | Local Dev ([application.properties](../backend/src/main/resources/application.properties#L1-L71)) | Production ([application-prod.properties](../backend/src/main/resources/application-prod.properties#L1-L44)) |
 | --- | --- | --- |
-| **Database URL** | `jdbc:h2:mem:quiz_royale;DB_CLOSE_DELAY=-1` (`L10`) | `${DB_URL:jdbc:postgresql://localhost:5432/quiz_royale}` (`L9`, auto-normalized by `DatabaseUrlConfig`) |
-| **Hibernate DDL Mode** | `create-drop` (`L22`, wipes H2 on exit) | `${JPA_DDL_AUTO:update}` (`L16`, preserves persistent data across deploys) |
-| **SQL Console Logging** | `show-sql=true`, `DEBUG`, SQL bind `TRACE` (`L26–L27`, `L41–L42`) | `show-sql=false` (`L17`, hides SQL parameters and raises throughput) |
-| **`open-in-view`** | `false` (`L23`) | `false` (`L18`, closes DB connections immediately when `@Service` returns) |
-| **HTTP Port & Multipart Cap** | `server.port=8080`, `max-file-size=5MB`, `max-request-size=5MB` (`L33–L35`) | `server.port=${PORT:8080}`, `max-file-size=5MB`, `max-request-size=5MB` (`L22–L24`) |
-| **JWT Signing & TTL** | Static dev Base64 secret (`L49`), `86400000` (`24h`, `L51`) | `${JWT_SECRET}` required with zero fallback (`L27`), `${JWT_EXPIRATION_MS:86400000}` (`L28`) |
-| **Admin Seed Policy** | `admin` / `admin123`, `enforce-strong-password=false` (`L57–L60`) | `${ADMIN_USERNAME:admin}`, `${ADMIN_PASSWORD}` required (`L31–L33`), `enforce-strong-password=${ENFORCE_STRONG_ADMIN_PASSWORD:true}` (`L34`) |
-| **CSV Starter Seed** | `app.seed.questions=true` (`L61`, loads 1,000 starter rows if empty) | `app.seed.questions=${SEED_QUESTIONS:false}` (`L37`) |
-| **CORS Origins** | `http://localhost:5173,http://localhost:3000` (`L65`) | `${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000,http://localhost}` (`L40`) |
-| **Disconnect Grace & Stale Cleanup** | `30s` (`L70`), cleanup every `900000ms` (`15m`, `L71`) | `${BATTLE_DISCONNECT_GRACE_SECONDS:30}` (`L43`), `${CLEANUP_INTERVAL_MS:900000}` (`L44`) |
+| **Database** | In-memory H2 (`Line 10`) | PostgreSQL via `DB_URL`, `DB_USER`, `DB_PASSWORD` (`Lines 9–12`) |
+| **Tables on startup** | `create-drop` — wipes on stop (`Line 22`) | `${JPA_DDL_AUTO:update}` — keeps data (`Line 16`) |
+| **SQL logs** | Printed (`show-sql=true`, `Line 26`) | Hidden (`show-sql=false`, `Line 17`) |
+| **`open-in-view`** | `false` (`Line 23`) | `false` (`Line 18`) |
+| **Port / CSV limit** | `8080`, max `5MB` (`Lines 33–35`) | `${PORT:8080}`, max `5MB` (`Lines 22–24`) |
+| **JWT secret / TTL** | Dev secret, `24h` (`Lines 49–51`) | Required `JWT_SECRET` (no default), `24h` (`Lines 27–28`) |
+| **Admin password** | `admin123`, rule relaxed (`Lines 57–60`) | Required strong `ADMIN_PASSWORD` (`Lines 31–34`) |
+| **Seed 1,000 questions** | `true` (`Line 61`) | `${SEED_QUESTIONS:false}` (`Line 37`) |
+| **Allowed origins** | `localhost:5173`, `localhost:3000` (`Line 65`) | `CORS_ALLOWED_ORIGINS` (`Line 40`) |
+| **Grace / cleanup** | `30s` / every `15m` (`Lines 70–71`) | `BATTLE_DISCONNECT_GRACE_SECONDS` / `CLEANUP_INTERVAL_MS` (`Lines 43–44`) |
 
 ---
 
-## 5. Testing From Zero & All 16 Automated Suites (`91` Tests)
+## 5. How the 91 Automated Tests Work (All 16 Files)
 
-If you have never worked with Spring Boot testing before, Quiz Royale splits automated tests into **three distinct speed-vs-fidelity tiers**:
+Our tests are split into **3 levels**, from fastest to most complete:
 
-1. **Unit & Config Tests (`7` suites, `59` tests):** Instantiate services directly with `Mockito` mocks (zero Spring startup, zero SQL database) so comparator ordering, JWT crypto, URL normalization, CSV parsing, and password checks complete in milliseconds.
-2. **JPA Slice Tests (`2` suites, `10` tests):** `@DataJpaTest` boots **only** H2 + Hibernate repositories (skipping controllers, Security, and WebSockets) to verify custom SQL `GROUP BY` queries and duplicate detection directly against real H2 SQL.
-3. **Full Integration Tests (`7` suites, `22` tests):** `@SpringBootTest` boots Tomcat + SecurityFilterChain + H2 + STOMP WebSockets together:
-   - `MockMvc` drives HTTP requests through real JWT filters (`AuthAndUserIntegrationTest`, `PracticeIntegrationTest`).
-   - [`WebSocketFoundationIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/WebSocketFoundationIntegrationTest.java#L31-L153) opens real `WebSocketStompClient` connections to `ws://localhost:$port/ws` (`@SpringBootTest.WebEnvironment.RANDOM_PORT`) and awaits asynchronous frames using `CompletableFuture.get(5, SECONDS)`.
-   - [`BattleIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/BattleIntegrationTest.java#L61-L65) uses `@TestPropertySource(properties = { "battle.disconnect-grace-seconds=1" })` so full disconnect grace expiration tests run deterministically in `1` second instead of `30` seconds!
+1. **Unit tests (`7` files, `59` tests):** Test one class by itself using fake (`Mockito`) dependencies. No Spring startup and no database, so they finish in milliseconds.
+2. **Database tests (`2` files, `10` tests):** `@DataJpaTest` starts only H2 + repositories to test real SQL queries and CSV duplicate checks.
+3. **Full integration tests (`7` files, `22` tests):** `@SpringBootTest` starts the full app:
+   - HTTP tests use `MockMvc` to call endpoints through real JWT security.
+   - [WebSocketFoundationIntegrationTest.java](../backend/src/test/java/com/quizroyale/quiz_royale/WebSocketFoundationIntegrationTest.java#L31-L153) starts Tomcat on a random port, connects real WebSocket clients, and waits for replies with `CompletableFuture`.
+   - [BattleIntegrationTest.java](../backend/src/test/java/com/quizroyale/quiz_royale/BattleIntegrationTest.java#L61-L65) sets `battle.disconnect-grace-seconds=1` so reconnect-timeout tests finish in `1` second instead of `30`.
 
-### Every Backend Test Suite (`16` Files = `91` Tests Total)
-
-| Tier | Test Suite File | Lines | Tests | What It Verifies |
+| Level | File | Lines | Tests | Checks |
 | --- | --- | --- | --- | --- |
-| **Integration** | [`QuizRoyaleApplicationTests.java`](../backend/src/test/java/com/quizroyale/quiz_royale/QuizRoyaleApplicationTests.java#L1-L13) | `13` | `1` | Full Spring Boot context loads cleanly with zero bean conflicts. |
-| **Integration** | [`AuthAndUserIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/AuthAndUserIntegrationTest.java#L1-L199) | `199` | `5` | Registration password rules, login JWT creation, `/api/users/me`, logout cleanup, invalid login rejections. |
-| **Integration** | [`AdminQuestionIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/AdminQuestionIntegrationTest.java#L1-L202) | `202` | `3` | Role isolation (`403` for `PLAYER`, `200`/`201` for `ADMIN`), full CRUD lifecycle, duplicate prompt conflicts (`409`). |
-| **Integration** | [`QuestionCatalogAndImportIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/QuestionCatalogAndImportIntegrationTest.java#L1-L140) | `140` | `3` | Authenticated `/api/questions/categories` counts + multipart CSV upload endpoint validation and error reports. |
-| **Integration** | [`PracticeIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/PracticeIntegrationTest.java#L1-L333) | `333` | `3` | End-to-end Practice flow, `excludeQuestionIds` unseen draw, hard-delete snapshot safety, completion stats. |
-| **Integration** | [`BattleIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/BattleIntegrationTest.java#L1-L686) | `686` | `5` | Live HTTP + STOMP WebSocket flow, private acks, `1s` disconnect grace forfeit, host reassignment, ranking. |
-| **Integration** | [`WebSocketFoundationIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/WebSocketFoundationIntegrationTest.java#L1-L154) | `154` | `2` | STOMP `CONNECT` JWT rejection + `/app/ping` (`/topic/pong`) and `/app/ping/private` (`/user/queue/reply`) echoes. |
-| **`@DataJpaTest`** | [`QuestionRepositoryTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/repositories/question/QuestionRepositoryTest.java#L1-L110) | `110` | `4` | Case-insensitive duplicate queries & single `GROUP BY` category/difficulty aggregation. |
-| **`@DataJpaTest`** | [`QuestionImportServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/question/QuestionImportServiceTest.java#L1-L167) | `167` | `6` | RFC-4180 quote handling, BOM stripping, category aliases, duplicate skipping, invalid row reporting. |
-| **Unit** | [`DataInitializerTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/config/DataInitializerTest.java#L1-L109) | `109` | `4` | Strong admin password check in prod, idempotent admin creation, CSV starter seed toggle. |
-| **Unit** | [`PostgresUrlNormalizerTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/config/PostgresUrlNormalizerTest.java#L1-L150) | `150` | `7` | Translates `postgres://` / `postgresql://user:pass@host/db` + percent-encoded passwords preserving `+`. |
-| **Unit** | [`JwtServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/user/JwtServiceTest.java#L1-L65) | `65` | `4` | HMAC signing, username claim extraction, signature tamper & expiration rejection. |
-| **Unit** | [`UserServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/user/UserServiceTest.java#L1-L256) | `256` | `13` | `PasswordPolicy` checks, duplicate email/username (`409`), BCrypt hashing & expectedRole portal checks. |
-| **Unit** | [`QuestionServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/question/QuestionServiceTest.java#L1-L220) | `220` | `9` | Unseen-first question selection prioritization + random fallback after exhausting unseen pool. |
-| **Unit** | [`PracticeServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/practice/PracticeServiceTest.java#L1-L282) | `282` | `9` | Answer immutability, deadline expiration auto-finalize, logout cleanup, stale TTL removal. |
-| **Unit** | [`BattleServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/battle/BattleServiceTest.java#L1-L471) | `471` | `13` | Room rules, 3-tier tie-breaker sorting, multi-tab active sessions, `30s` grace, host transfer, logout/stale cleanup. |
+| **Full** | [`QuizRoyaleApplicationTests.java`](../backend/src/test/java/com/quizroyale/quiz_royale/QuizRoyaleApplicationTests.java#L1-L13) | `13` | `1` | App starts cleanly with no wiring errors. |
+| **Full** | [`AuthAndUserIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/AuthAndUserIntegrationTest.java#L1-L199) | `199` | `5` | Register, password rules, login JWT, `/api/users/me`, logout cleanup. |
+| **Full** | [`AdminQuestionIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/AdminQuestionIntegrationTest.java#L1-L202) | `202` | `3` | `PLAYER` blocked with `403`, `ADMIN` CRUD allowed, duplicate conflict `409`. |
+| **Full** | [`QuestionCatalogAndImportIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/QuestionCatalogAndImportIntegrationTest.java#L1-L140) | `140` | `3` | `/api/questions/categories` counts and CSV upload endpoint. |
+| **Full** | [`PracticeIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/PracticeIntegrationTest.java#L1-L333) | `333` | `3` | Practice flow, unseen draw, hard-delete snapshot safety, stats. |
+| **Full** | [`BattleIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/BattleIntegrationTest.java#L1-L686) | `686` | `5` | Live battle REST + STOMP flow, private acks, `1s` disconnect grace, host change, ranks. |
+| **Full** | [`WebSocketFoundationIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/WebSocketFoundationIntegrationTest.java#L1-L154) | `154` | `2` | Rejects bad JWT on `CONNECT`; echoes `/app/ping` and `/app/ping/private`. |
+| **DB** | [`QuestionRepositoryTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/repositories/question/QuestionRepositoryTest.java#L1-L110) | `110` | `4` | Case-insensitive duplicate check and 1-query `GROUP BY` counts. |
+| **DB** | [`QuestionImportServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/question/QuestionImportServiceTest.java#L1-L167) | `167` | `6` | Quoted CSV fields, BOM strip, aliases, duplicates, invalid rows. |
+| **Unit** | [`DataInitializerTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/config/DataInitializerTest.java#L1-L109) | `109` | `4` | Blocks weak prod admin password, skips duplicate admin, honors seed flag. |
+| **Unit** | [`PostgresUrlNormalizerTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/config/PostgresUrlNormalizerTest.java#L1-L150) | `150` | `7` | Converts `postgres://` and `postgresql://` URLs and keeps `+` in passwords. |
+| **Unit** | [`JwtServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/user/JwtServiceTest.java#L1-L65) | `65` | `4` | Signs tokens, reads username, rejects edited or expired tokens. |
+| **Unit** | [`UserServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/user/UserServiceTest.java#L1-L256) | `256` | `13` | Password policy, duplicate checks, BCrypt hashing, portal role checks. |
+| **Unit** | [`QuestionServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/question/QuestionServiceTest.java#L1-L220) | `220` | `9` | Picks unseen questions first, falls back to random after running out. |
+| **Unit** | [`PracticeServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/practice/PracticeServiceTest.java#L1-L282) | `282` | `9` | Answer lock, timeout finish, logout cleanup, stale session cleanup. |
+| **Unit** | [`BattleServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/battle/BattleServiceTest.java#L1-L471) | `471` | `13` | Room rules, tie-breakers, multi-tab sessions, grace timeout, host promotion, cleanup. |
 
-### Running Local Verification Commands
+### Run Tests & Build Locally
 
 ```powershell
-# Backend full Gradle test suite (Windows PowerShell)
+# Backend (Windows PowerShell)
 cd "E:\Quiz Royale\backend"
 .\gradlew.bat test --no-daemon
 
-# Frontend TypeScript compilation + Vite production bundle
+# Frontend (TypeScript check + Vite build)
 cd "E:\Quiz Royale\frontend"
 npm.cmd run build
 ```
 
 ```bash
-# Backend on Linux / macOS
+# Backend (Linux / macOS)
 cd backend && ./gradlew test --no-daemon
 ```
 
 ---
 
-## 6. Step-by-Step Cloud Deployment (Managed PostgreSQL + Render/Railway + Vercel)
+## 6. Step-by-Step Cloud Deploy
 
-### Step 1: Provision Managed PostgreSQL (Neon / Render / Supabase / Railway)
-1. Create a PostgreSQL instance and obtain its host, database name, username, and password.
-   - Clean standard values: `DB_URL=jdbc:postgresql://<host>:5432/<db>?sslmode=require`, `DB_USER`, `DB_PASSWORD`.
-   - Note: Even if you paste a raw `postgresql://user:pass@host:5432/db?sslmode=require` connection string into `DB_URL`, [`DatabaseUrlConfig`](../backend/src/main/java/com/quizroyale/quiz_royale/config/DatabaseUrlConfig.java#L1-L80) and [`PostgresUrlNormalizer`](../backend/src/main/java/com/quizroyale/quiz_royale/config/PostgresUrlNormalizer.java#L1-L125) automatically extract credentials and normalize it into `jdbc:postgresql://` before HikariCP initializes.
+### Step 1: Create a PostgreSQL Database (Neon, Render, Supabase, or Railway)
+1. Create a PostgreSQL database and copy its host, database name, username, and password.
+2. Recommended values: `DB_URL=jdbc:postgresql://<host>:5432/<db>?sslmode=require`, `DB_USER`, `DB_PASSWORD`. *(If you paste a raw `postgresql://user:pass@host/db` string instead, `DatabaseUrlConfig` + `PostgresUrlNormalizer` fix it automatically.)*
 
-### Step 2: Deploy Backend Docker Service (Render or Railway)
-1. Connect your GitHub repository with:
-   - **Root Directory:** `backend`
-   - **Runtime:** `Docker` (uses [`backend/Dockerfile`](../backend/Dockerfile#L1-L29))
-2. Set every required environment variable matching [`backend/.env.example`](../backend/.env.example#L1-L27):
+### Step 2: Deploy `backend/` as Docker (Render or Railway)
+1. Create a Web Service with **Root Directory:** `backend` and **Runtime:** `Docker`.
+2. Add these environment variables (from [backend/.env.example](../backend/.env.example#L1-L27)):
 
-| Environment Variable | Example Production Value | Purpose |
+| Variable | Example Value | What It Does |
 | --- | --- | --- |
-| `SPRING_PROFILES_ACTIVE` | `prod` | Enables `application-prod.properties` (PostgreSQL, hides SQL logs, enforces strong secrets). |
-| `DB_URL` | `jdbc:postgresql://ep-xxx.aws.neon.tech:5432/neondb?sslmode=require` | Cloud PostgreSQL JDBC URL. |
-| `DB_USER` | `neondb_owner` | PostgreSQL role name. |
-| `DB_PASSWORD` | `<db-password>` | PostgreSQL password. |
-| `JWT_SECRET` | `<32-byte base64 string>` | Base64 signing key (`openssl rand -base64 32`). Required (`application-prod.properties` has no fallback!). |
-| `JWT_EXPIRATION_MS` | `86400000` | JWT lifespan in milliseconds (`24h`). |
-| `ADMIN_USERNAME` | `admin` | Bootstrapped `ADMIN` account handle created by `DataInitializer`. |
-| `ADMIN_EMAIL` | `admin@quizroyale.com` | Bootstrapped `ADMIN` email. |
-| `ADMIN_PASSWORD` | `<StrongPass1!>` | Must pass `PasswordPolicy` (`8–128` chars, upper, lower, digit, symbol, no spaces) because `ENFORCE_STRONG_ADMIN_PASSWORD` defaults `true` in `prod`. |
-| `SEED_QUESTIONS` | `false` (or `true` for initial boot) | When `true` and `questions` is empty, seeds all `1,000` starter CSV questions. |
-| `CORS_ALLOWED_ORIGINS` | `https://quiz-royale.vercel.app` | Comma-separated allowed frontend origins for both HTTP CORS and WebSocket `/ws`. **No trailing `/`.** |
-| `JPA_DDL_AUTO` | `update` | Hibernate DDL strategy (preserves tables across redeploys). |
-| `BATTLE_DISCONNECT_GRACE_SECONDS` | `30` | Grace timeout before forfeiting an offline participant. |
-| `CLEANUP_INTERVAL_MS` | `900000` | Background `@Scheduled` stale room/session cleanup period (`15m`). |
+| `SPRING_PROFILES_ACTIVE` | `prod` | Turns on `application-prod.properties`. |
+| `DB_URL` | `jdbc:postgresql://host:5432/neondb?sslmode=require` | Database address. |
+| `DB_USER` | `neondb_owner` | Database username. |
+| `DB_PASSWORD` | `<db-password>` | Database password. |
+| `JWT_SECRET` | *(generate with `openssl rand -base64 32`)* | Secret signing key for login tokens. Required. |
+| `JWT_EXPIRATION_MS` | `86400000` | Token lifetime (`24` hours). |
+| `ADMIN_USERNAME` | `admin` | Starter admin username. |
+| `ADMIN_EMAIL` | `admin@quizroyale.com` | Starter admin email. |
+| `ADMIN_PASSWORD` | `<StrongPass1!>` | Must pass `PasswordPolicy` (`8+` chars, upper, lower, digit, symbol, no spaces). |
+| `SEED_QUESTIONS` | `false` *(or `true` once)* | Loads `1,000` starter CSV rows if `true` and table is empty. |
+| `CORS_ALLOWED_ORIGINS` | `https://quiz-royale.vercel.app` | Exact Vercel URL (**no trailing `/`**). |
+| `JPA_DDL_AUTO` | `update` | Keeps tables and data across deploys. |
+| `BATTLE_DISCONNECT_GRACE_SECONDS` | `30` | Wait time before forfeiting an offline player. |
+| `CLEANUP_INTERVAL_MS` | `900000` | How often stale rooms/sessions are deleted (`15m`). |
 
-### Step 3: Deploy Frontend on Vercel
-1. Import the repository in **Vercel** with:
-   - **Root Directory:** `frontend`
-   - **Framework Preset:** `Vite`
-   - **Build Command:** `npm run build` (`tsc -b && vite build`)
-   - **Output Directory:** `dist`
-2. Add environment variable under Vercel Project Settings:
-   - `VITE_API_BASE_URL=https://<your-backend>.onrender.com` (exact HTTPS backend root URL, **NO trailing `/`**).
-   - Leave `VITE_WS_URL` empty so [`buildWsUrl()`](../frontend/src/services/useBattleSocket.ts#L16-L31) automatically translates `https://` -> `wss://<your-backend>.onrender.com/ws`.
-3. Deploy Vercel, verify its `https://<your-app>.vercel.app` domain, ensure backend `CORS_ALLOWED_ORIGINS` matches verbatim, and redeploy Vercel whenever editing `VITE_*` variables (Vite bakes them at build time!).
+### Step 3: Deploy `frontend/` on Vercel
+1. Import the repo with **Root Directory:** `frontend`, **Preset:** `Vite`, **Build Command:** `npm run build`, **Output:** `dist`.
+2. Set `VITE_API_BASE_URL=https://<your-backend>.onrender.com` (**no trailing `/`**). Leave `VITE_WS_URL` blank so `useBattleSocket` builds `wss://.../ws` automatically.
+3. Deploy. Make sure the backend's `CORS_ALLOWED_ORIGINS` matches your exact Vercel URL. If you change `VITE_API_BASE_URL` later, redeploy Vercel because Vite saves it during build.
 
 ---
 
-## 7. Self-Hosted Linux VPS Option (Single Container + Reverse Proxy)
+## 7. Self-Hosted VPS Option
 
 ```bash
-# 1. Build backend Docker image from backend/
+# Build inside backend/
 cd backend
 docker build -t quiz-royale-backend:latest .
 
-# 2. Populate /etc/quiz-royale.env (chmod 600) from backend/.env.example
+# Create /etc/quiz-royale.env (chmod 600) using backend/.env.example
 
-# 3. Start container on loopback behind TLS Caddy or Nginx reverse proxy
+# Run locally behind Caddy or Nginx (HTTPS)
 docker run -d \
   --name quiz-royale-api \
   --restart unless-stopped \
@@ -217,26 +207,26 @@ docker run -d \
   --env-file /etc/quiz-royale.env \
   quiz-royale-backend:latest
 ```
-
-Ensure your reverse proxy sets `Upgrade` / `Connection: upgrade` headers for `/ws` and allows `>= 5m` request bodies (`client_max_body_size 5m;` in Nginx) so CSV uploads do not fail before reaching Spring Boot.
+Make sure Caddy/Nginx forwards `Upgrade` and `Connection: upgrade` for `/ws`, and allows at least `5m` upload size (`client_max_body_size 5m;` in Nginx).
 
 ---
 
-## 8. Verification Checklist & Troubleshooting Matrix
+## 8. Checks & Common Problems
 
-### Post-Deploy Smoke Checks
-1. **Health Endpoint:** `GET https://<backend>/api/auth/health` returns `200 OK` (`{"status":"UP"}`).
-2. **Login + Category Catalog:** Sign in at `https://<vercel-app>/auth` -> confirm zero CORS console errors -> Navbar displays `API Ready` -> `/practice` calls `GET /api/questions/categories` (`1,000` questions if `SEED_QUESTIONS=true`, or `0` until Admin CSV import at `/admin`).
-3. **STOMP Foundation Diagnostic:** Open `/socket-test` -> verify **`STOMP Connected`** -> test `/app/ping` & `/app/ping/private`.
-4. **Live Battle Flow:** Open Normal Chrome (`Player 1`) + Incognito (`Player 2`) -> create room -> join -> toggle Ready -> verify `3 -> 2 -> 1` countdown, synchronized countdown clock, and final leaderboard.
+### Quick Smoke Checks After Deploy
+1. Open `https://<backend>/api/auth/health` -> should return `{"status":"UP"}`.
+2. Sign in at `https://<vercel-app>/auth` -> confirm navbar shows `API Ready` and zero CORS errors in DevTools.
+3. Open `/practice` -> confirms `GET /api/questions/categories` returns counts (`1,000` if seeded, `0` until CSV upload on `/admin`).
+4. Open `/socket-test` -> confirm `STOMP Connected`, test both ping buttons.
+5. Test a 2-player battle across a normal tab and an Incognito window.
 
-### Common Failure Diagnosis
+### Common Errors & Fixes
 
-| Symptom | Exact Root Cause | Fix |
+| Problem | Cause | Fix |
 | --- | --- | --- |
-| **Container crashes on boot: `Weak ADMIN_PASSWORD rejected in production: ...`** | `ADMIN_PASSWORD` violates `PasswordPolicy` (`min 8`, upper, lower, digit, symbol, no spaces) while `ENFORCE_STRONG_ADMIN_PASSWORD=true` in `prod`. | Update `ADMIN_PASSWORD` in Render/Railway env vars and restart. |
-| **CORS blocked in browser console** | Trailing `/` in `CORS_ALLOWED_ORIGINS` or `VITE_API_BASE_URL`, or mismatched scheme (`http` vs `https`). | Strip trailing `/` from both variables and redeploy affected service. |
-| **Docker build error: `./gradlew: not found`** | Windows checked out `backend/gradlew` with CRLF (`\r\n`) endings. | Keep [`.gitattributes`](../.gitattributes#L1) (`eol=lf`) and run `git add --renormalize .`. |
-| **`/battle/K7M2P9` refresh returns `404` on Vercel** | Vercel Root Directory not set to `frontend` or `vercel.json` missing. | Verify Root Directory = `frontend` containing [`vercel.json`](../frontend/vercel.json#L1-L8). |
-| **Login / session restore spins `30–50s` then succeeds** | Render free tier hibernates containers after `15m` idle traffic. | Expected warmup; [`SessionRestoreFallback`](../frontend/src/App.tsx#L14-L41) displays explanation after `2.5s` while `apiFetch` waits without aborting. |
-| **WebSocket fails (`403` / immediate close)** | Origin mismatch in `CORS_ALLOWED_ORIGINS`, or `ws://` configured on an `https://` Vercel page (Mixed Content block). | Match exact HTTPS origin in `CORS_ALLOWED_ORIGINS` and leave `VITE_WS_URL` unset so `buildWsUrl` uses `wss://`. |
+| **Crash on boot: `Weak ADMIN_PASSWORD rejected in production: ...`** | `ADMIN_PASSWORD` is too weak for `prod`. | Use `8+` chars with upper, lower, digit, symbol, and no spaces. |
+| **CORS blocked in browser** | Trailing `/` in `CORS_ALLOWED_ORIGINS` or `VITE_API_BASE_URL`, or `http` vs `https`. | Remove trailing `/`, match scheme, and redeploy. |
+| **Docker error: `./gradlew: not found`** | Windows saved `backend/gradlew` with CRLF endings. | Keep [`.gitattributes`](../.gitattributes#L1) (`eol=lf`) and run `git add --renormalize .`. |
+| **Refresh on `/battle/K7M2P9` gives `404`** | Vercel Root Directory not set to `frontend`, or `vercel.json` missing. | Set Root Directory to `frontend` and check [vercel.json](../frontend/vercel.json#L1-L8). |
+| **Login takes `30–50s` after being idle** | Render free tier sleeps after `15m` without traffic. | Normal wake-up. `App.tsx` shows a notice after `2.5s` while waiting. |
+| **WebSocket fails (`403` / closes immediately)** | Origin mismatch in `CORS_ALLOWED_ORIGINS`, or `ws://` used on an `https://` site. | Fix origin (no trailing `/`) and leave `VITE_WS_URL` empty. |
