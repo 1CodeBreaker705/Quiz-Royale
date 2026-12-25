@@ -1,6 +1,6 @@
 import { Client, type IMessage } from '@stomp/stompjs';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { BattleRoomEvent, BattleSubmissionAck, OptionChoice } from '../types/api';
+import type { BattleRoomEvent } from '../types/api';
 
 export type WsStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
 
@@ -9,7 +9,6 @@ interface UseBattleSocketOptions {
   token: string | null;
   enabled: boolean;
   onEvent: (event: BattleRoomEvent) => void;
-  onAck?: (ack: BattleSubmissionAck) => void;
   onWsError: (message: string) => void;
 }
 
@@ -35,17 +34,14 @@ export function useBattleSocket({
   token,
   enabled,
   onEvent,
-  onAck,
   onWsError,
 }: UseBattleSocketOptions) {
   const clientRef = useRef<Client | null>(null);
   const [wsStatus, setWsStatus] = useState<WsStatus>('disconnected');
 
   const onEventRef = useRef(onEvent);
-  const onAckRef = useRef(onAck);
   const onWsErrorRef = useRef(onWsError);
   onEventRef.current = onEvent;
-  onAckRef.current = onAck;
   onWsErrorRef.current = onWsError;
 
   useEffect(() => {
@@ -103,11 +99,6 @@ export function useBattleSocket({
         client.subscribe(`/topic/room/${roomCode}`, (frame: IMessage) => {
           if (isDisposed) return;
           onEventRef.current(JSON.parse(frame.body) as BattleRoomEvent);
-        });
-
-        client.subscribe('/user/queue/battle', (frame: IMessage) => {
-          if (isDisposed) return;
-          onAckRef.current?.(JSON.parse(frame.body) as BattleSubmissionAck);
         });
 
         client.subscribe('/user/queue/errors', (frame: IMessage) => {
@@ -173,18 +164,5 @@ export function useBattleSocket({
     [roomCode]
   );
 
-  const sendAnswer = useCallback(
-    (questionNumber: number, selectedOption: OptionChoice) => {
-      const client = clientRef.current;
-      if (!client?.connected || !roomCode) return false;
-      client.publish({
-        destination: `/app/room/${roomCode}/answer`,
-        body: JSON.stringify({ questionNumber, selectedOption }),
-      });
-      return true;
-    },
-    [roomCode]
-  );
-
-  return { wsStatus, sendReady, sendStart, sendAnswer };
+  return { wsStatus, sendReady, sendStart };
 }

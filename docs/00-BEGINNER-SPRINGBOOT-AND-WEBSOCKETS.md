@@ -59,7 +59,7 @@ If you have used JavaScript before, **Gradle** does the same job for Java that *
 | List libraries | `package.json` | `build.gradle` | [backend/build.gradle](../backend/build.gradle#L1-L45) |
 | Pin exact versions | `package-lock.json` | `gradle-wrapper.properties` + `gradlew` | [gradle-wrapper.properties](../backend/gradle/wrapper/gradle-wrapper.properties) |
 | Start locally | `npm.cmd run dev` | `.\gradlew.bat bootRun` | Starts server on `:8080` |
-| Run tests | *(none set up)* | `.\gradlew.bat clean test` | Runs all `91` tests (`16` files) |
+| Run tests | *(none set up)* | `.\gradlew.bat clean test` | Runs all `88` tests (`16` files) |
 | Build for production | `npm.cmd run build` | `./gradlew bootJar -x test` | Creates one runnable `.jar` file |
 
 ### What Each Section of [backend/build.gradle](../backend/build.gradle#L1-L45) Does
@@ -89,7 +89,7 @@ If you have used JavaScript before, **Gradle** does the same job for Java that *
 
 Here are the Java features you will see in almost every file of `backend/`:
 
-### 3.1 Java `record` (Used for All 27 Files in `dto/`)
+### 3.1 Java `record` (Used for All 24 Files in `dto/`)
 
 A `record` is a short way to create a read-only data container. It saves writing dozens of lines of getters and constructors.
 
@@ -161,7 +161,7 @@ Line-by-line:
 ### 3.4 `Optional`, Streams, and Date/Time Types
 
 - **`Optional<T>`:** Forces you to decide what happens when a database search finds nothing (for example: `.orElseThrow(...)` returns a `404 Not Found` error, and `.orElse(null)` returns `null`).
-- **Streams:** Short syntax to filter or sort lists. Here is how Battle Mode sorts final rankings in [BattleService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1273-L1280):
+- **Streams:** Short syntax to filter or sort lists. Here is how Battle Mode sorts final rankings in [BattleService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1177-L1184):
   ```java
   return room.getParticipants().stream()
           .sorted(Comparator
@@ -186,17 +186,17 @@ A **thread** is a single worker inside the Java server running one piece of code
 
 1. **Normal HTTP workers (Tomcat thread pool):** Tomcat keeps a reusable group of threads (by default `10` to `200`). When a request like `POST /api/practice/5/next` arrives, one worker handles it and goes right back into the pool for the next request.
 2. **WebSocket connections (`/ws`):** When a player has a battle tab open and is just reading a question, no messages are being sent. The server does **not** keep a busy thread stuck waiting on each player. It waits quietly and only uses a thread during the brief moment a message actually arrives or goes out. That is why one small server can hold many open battle tabs at once.
-3. **Background timer pool (`battle-scheduler`):** Defined in [BattleService.java Lines 84–88](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L84-L88):
+3. **Background timer pool (`battle-scheduler`):** Defined in [BattleService.java Lines 85–89](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L85-L89):
    ```java
-   private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(4, r -> {
+   private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(8, r -> {
        Thread thread = new Thread(r, "battle-scheduler");
        thread.setDaemon(true);
        return thread;
    });
    ```
    - **Why it exists:** Normal web requests only run when a browser sends something. If every player sits idle when the match timer hits `00:00`, or if a player closes their tab and stays gone past `30` seconds, the server needs its own timers to end the match or update the room.
-   - **Why `4` threads is enough for hundreds of rooms:** A scheduled timer sits idle until the exact second it is due. A `"battle-scheduler"` thread only wakes up for a few milliseconds to finish the task, then moves on.
-   - **Why `setDaemon(true)`:** Java refuses to stop if normal threads are still running. Marking timer threads as daemon threads (and calling `scheduler.shutdownNow()` in `@PreDestroy` at [Lines 119–122](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L119-L122)) lets the server exit cleanly when you stop or redeploy it.
+   - **Why `8` threads is enough for hundreds of rooms:** A scheduled timer sits idle until the exact second it is due. A `"battle-scheduler"` thread only wakes up for a few milliseconds to finish the task, then moves on.
+   - **Why `setDaemon(true)`:** Java refuses to stop if normal threads are still running. Marking timer threads as daemon threads (and calling `scheduler.shutdownNow()` in `@PreDestroy` at [Lines 120–123](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L120-L123)) lets the server exit cleanly when you stop or redeploy it.
 
 <details>
 <summary>Optional extra technical detail (how Tomcat waits on idle sockets)</summary>
@@ -205,7 +205,7 @@ Tomcat uses a non-blocking NIO `Poller` backed by OS event notification (`epoll`
 
 </details>
 
-### 4.2 Why We Use `256` Room Locks (`lockStripes`)
+### 4.2 Why We Use `1024` Room Locks (`lockStripes`)
 
 Suppose Alice and Bob are in room `K7M2P9`. At the exact same moment:
 - Request A receives Bob's last answer.
@@ -213,20 +213,20 @@ Suppose Alice and Bob are in room `K7M2P9`. At the exact same moment:
 
 Without a lock, both could see the room as still running, calculate ranks twice, or send `MATCH_COMPLETED` twice.
 
-In [BattleService.java Lines 1176–1178](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1176-L1178), the server creates **256 small lock objects** at startup and maps each room code to one of them:
+In [BattleService.java Lines 1078–1080](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1078-L1080), the server creates **1024 small lock objects** at startup and maps each room code to one of them:
 ```java
-return lockStripes[Math.floorMod(code.hashCode(), 256)];
+return lockStripes[Math.floorMod(code.hashCode(), 1024)];
 ```
-Any two tasks touching the same room code wait cleanly in line on the same lock, while different rooms run at the same time without waiting for each other.
+Any two tasks touching the same room code wait cleanly in line on the same lock, while different rooms run at the same time without waiting for each other (only `~0.098%` chance two different rooms share one lock slot).
 
 **Why not alternatives?**
 - **One lock for the whole app:** Every match on the server would wait behind every other match.
-- **One new lock saved per room in a map:** Old finished room codes would stay in memory forever unless manually cleaned up. A fixed array of `256` locks uses tiny permanent memory and never leaks.
+- **One new lock saved per room in a map:** Old finished room codes would stay in memory forever unless manually cleaned up. A fixed array of `1024` locks uses tiny permanent memory and never leaks.
 
 <details>
 <summary>Optional extra technical detail (why Math.floorMod instead of %)</summary>
 
-Java's `String.hashCode()` can return a negative number. Using `hashCode() % 256` can give a negative index and throw `ArrayIndexOutOfBoundsException`. `Math.floorMod(..., 256)` always returns a number from `0` to `255`.
+Java's `String.hashCode()` can return a negative number. Using `hashCode() % 1024` can give a negative index and throw `ArrayIndexOutOfBoundsException`. `Math.floorMod(..., 1024)` always returns a number from `0` to `1023`.
 
 </details>
 
@@ -253,7 +253,7 @@ Spring Boot mainly does **three things** for this project:
 
 In [QuizRoyaleApplication.java](../backend/src/main/java/com/quizroyale/quiz_royale/QuizRoyaleApplication.java#L7-L13):
 1. **`@SpringBootApplication`:** Automatically sets up Tomcat, JSON handling, database connections, security, and WebSockets based on `build.gradle`. It also scans our Java files and creates one shared instance (**bean**) of each `@Configuration`, `@RestController`, `@Controller`, `@Service`, and `@Repository` class.
-2. **`@EnableScheduling`:** Lets `@Scheduled` cleanup methods in `PracticeService` (`Line 294`) and `BattleService` (`Line 1031`) run automatically every `15` minutes.
+2. **`@EnableScheduling`:** Lets `@Scheduled` cleanup methods in `PracticeService` (`Line 252`) and `BattleService` (`Line 933`) run automatically every `15` minutes.
 
 ### 5.2 Constructor Injection (How Classes Receive What They Need)
 
@@ -291,7 +291,7 @@ A **transaction** groups several database writes together (for example: save an 
 Using `TransactionTemplate` keeps the save **inside** the lock:
 
 ```java
-// Pattern used in BattleService.java (Lines 597-676)
+// Pattern used in BattleService.java (Lines 499-578)
 synchronized (lock) {
     AdvanceOutcome outcome = transactionTemplate.execute(status -> {
         // 1. Read room & player, check rules, save answer & score
@@ -374,7 +374,7 @@ A JWT has 3 dot-separated text parts: `header.payload.signature`.
 
 **STOMP** is a simple text message format sent over a WebSocket. It adds:
 - **Headers** (so we can send `Authorization: Bearer <token>` on `CONNECT`).
-- **Destinations** (like `/topic/room/K7M2P9` for everyone in a room, and `/user/queue/battle` for just one player).
+- **Destinations** (like `/topic/room/K7M2P9` for everyone in a room, and `/user/queue/errors` for private errors sent to just one player).
 - **Heartbeats** (tiny empty pings every `10` seconds so Wi-Fi routers and cloud servers do not close an idle connection).
 
 ### Step-by-Step: What Happens When You Open a Battle Room
@@ -417,7 +417,7 @@ sequenceDiagram
     participant SVC as "BattleService"
     participant BRK as "SimpleBroker (/topic and /queue)"
 
-    C->>IN: "SUBSCRIBE /topic/room/K7M2P9 and /user/queue/battle"
+    C->>IN: "SUBSCRIBE /topic/room/K7M2P9 and /user/queue/errors"
     IN->>BRK: "User is logged in -> save subscriptions"
     C->>IN: "SEND /app/room/K7M2P9/ready {ready: true}"
     IN->>CTRL: "/app prefix -> run toggleReady()"
@@ -433,7 +433,7 @@ sequenceDiagram
 
 ## 9. Full Timeline: App Startup to Battle Finish
 
-1. **Backend starts (`QuizRoyaleApplication` -> `DataInitializer`):** Normalizes the PostgreSQL URL if needed, creates/updates the 9 tables, builds the services (including `256` room locks and `4` `battle-scheduler` daemon threads), seeds the `ADMIN` account, and loads `1,000` starter questions from [questions-seed.csv](../backend/src/main/resources/data/questions-seed.csv) if `app.seed.questions=true` and the table is empty.
+1. **Backend starts (`QuizRoyaleApplication` -> `DataInitializer`):** Normalizes the PostgreSQL URL if needed, creates/updates the 9 tables, builds the services (including `1024` room locks and `8` `battle-scheduler` daemon threads), seeds the `ADMIN` account, and loads `1,000` starter questions from [questions-seed.csv](../backend/src/main/resources/data/questions-seed.csv) if `app.seed.questions=true` and the table is empty.
 2. **Browser opens (`index.html` -> `main.tsx` -> `App.tsx`):** A tiny script sets light/dark mode before anything paints. `AuthProvider` throws away any expired local JWT (`>24h`) and clears saved seen-question IDs. If a valid token exists, it checks `GET /api/users/me`.
 3. **Solo Practice (`/practice`):** Clicking Start shows the `3 -> 2 -> 1` screen while `POST /api/practice/start` picks unseen questions, copies them into `practice_questions`, and sets `sessionDeadline`. Answers save in the background so `Next Question` feels instant. Explanations appear when the session ends.
 4. **Live Battle (`/` -> `/battle/:roomCode`):**

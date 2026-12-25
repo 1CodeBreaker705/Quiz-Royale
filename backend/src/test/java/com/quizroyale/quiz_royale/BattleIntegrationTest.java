@@ -1,12 +1,10 @@
 package com.quizroyale.quiz_royale;
 
-import com.quizroyale.quiz_royale.dto.battle.BattleAnswerRequest;
 import com.quizroyale.quiz_royale.dto.battle.BattleNextRequest;
 import com.quizroyale.quiz_royale.dto.battle.BattleQuestionView;
 import com.quizroyale.quiz_royale.dto.battle.BattleRoomEvent;
 import com.quizroyale.quiz_royale.dto.battle.BattleRoomEvent.EventType;
 import com.quizroyale.quiz_royale.dto.battle.BattleRoomStateResponse;
-import com.quizroyale.quiz_royale.dto.battle.BattleSubmissionAck;
 import com.quizroyale.quiz_royale.dto.battle.CreateRoomRequest;
 import com.quizroyale.quiz_royale.dto.battle.ReadyToggleRequest;
 import com.quizroyale.quiz_royale.dto.battle.StartBattleRequest;
@@ -61,7 +59,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureMockMvc
 @TestPropertySource(properties = {
-        "battle.disconnect-grace-seconds=1"
+        "battle.disconnect-grace-seconds=1",
+        "app.match.launch-countdown-ms=0"
 })
 class BattleIntegrationTest {
 
@@ -197,13 +196,9 @@ class BattleIntegrationTest {
 
         BlockingQueue<BattleRoomEvent> aliceEvents = new LinkedBlockingQueue<>();
         BlockingQueue<BattleRoomEvent> bobEvents = new LinkedBlockingQueue<>();
-        BlockingQueue<BattleSubmissionAck> aliceAcks = new LinkedBlockingQueue<>();
-        BlockingQueue<BattleSubmissionAck> bobAcks = new LinkedBlockingQueue<>();
 
         aliceStomp.subscribe("/topic/room/" + roomCode, eventHandler(aliceEvents));
         bobStomp.subscribe("/topic/room/" + roomCode, eventHandler(bobEvents));
-        aliceStomp.subscribe("/user/queue/battle", ackHandler(aliceAcks));
-        bobStomp.subscribe("/user/queue/battle", ackHandler(bobAcks));
 
         Thread.sleep(200);
 
@@ -237,32 +232,19 @@ class BattleIntegrationTest {
                 .andExpect(status().isBadRequest());
 
         OptionChoice q1Correct = answersByQuestionText.get(q1View.questionText());
-        OptionChoice q1Wrong = (q1Correct == OptionChoice.A) ? OptionChoice.D : OptionChoice.A;
 
-        // Alice answers Q1 right over STOMP; ack confirms choice without revealing correctness
-        aliceStomp.send("/app/room/" + roomCode + "/answer", new BattleAnswerRequest(1, q1Correct));
-        BattleSubmissionAck aliceQ1Ack = aliceAcks.poll(5, TimeUnit.SECONDS);
-        assertThat(aliceQ1Ack).isNotNull();
-        assertThat(aliceQ1Ack.accepted()).isTrue();
-        assertThat(aliceQ1Ack.selectedOption()).isEqualTo(q1Correct.name());
-
-        // Duplicate answer for Q1 is rejected
-        aliceStomp.send("/app/room/" + roomCode + "/answer", new BattleAnswerRequest(1, q1Wrong));
-        BattleSubmissionAck aliceDupAck = aliceAcks.poll(5, TimeUnit.SECONDS);
-        assertThat(aliceDupAck).isNotNull();
-        assertThat(aliceDupAck.accepted()).isFalse();
-        assertThat(aliceDupAck.reason()).contains("Duplicate");
-
-        // Broadcast progress update masks scores while IN_PROGRESS
-        BattleRoomEvent progressEvent = awaitEvent(bobEvents, EventType.PROGRESS_UPDATED, 5);
-        assertThat(progressEvent.leaderboard()).allSatisfy(entry -> assertThat(entry.score()).isEqualTo(0));
-
-        // Alice manually clicks Next -> Alice moves to Q2 while Bob remains on Q1
+        // Alice submits Q1 right & moves to Q2 via 1-click POST /next while Bob remains on Q1
         mockMvc.perform(post("/api/battle/rooms/" + roomCode + "/next")
-                        .header("Authorization", "Bearer " + aliceToken))
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new BattleNextRequest(q1Correct))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("IN_PROGRESS"))
                 .andExpect(jsonPath("$.currentQuestion.questionNumber").value(2));
+
+        // Broadcast progress update masks scores while IN_PROGRESS
+        BattleRoomEvent progressEvent = awaitEvent(bobEvents, EventType.PROGRESS_UPDATED, 5);
+        assertThat(progressEvent.room().participants()).allSatisfy(entry -> assertThat(entry.score()).isEqualTo(0));
 
         BattleRoomStateResponse bobStillOnQ1 = fetchRoomState(roomCode, bobToken);
         assertThat(bobStillOnQ1.currentQuestion().questionNumber()).isEqualTo(1);
@@ -270,11 +252,10 @@ class BattleIntegrationTest {
         // Alice answers Q2 right and clicks Next (finishes all questions early; room waits for Bob)
         BattleRoomStateResponse aliceState2 = fetchRoomState(roomCode, aliceToken);
         OptionChoice q2Correct = answersByQuestionText.get(aliceState2.currentQuestion().questionText());
-        aliceStomp.send("/app/room/" + roomCode + "/answer", new BattleAnswerRequest(2, q2Correct));
-        assertThat(aliceAcks.poll(5, TimeUnit.SECONDS).accepted()).isTrue();
-
         mockMvc.perform(post("/api/battle/rooms/" + roomCode + "/next")
-                        .header("Authorization", "Bearer " + aliceToken))
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new BattleNextRequest(q2Correct))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("IN_PROGRESS"))
                 .andExpect(jsonPath("$.viewerFinished").value(true));
@@ -282,36 +263,34 @@ class BattleIntegrationTest {
         // Bob answers Q1 wrong, clicks Next -> Q2, answers Q2 right, clicks Next -> completes match!
         OptionChoice bobQ1Correct = answersByQuestionText.get(bobStillOnQ1.currentQuestion().questionText());
         OptionChoice bobQ1Wrong = (bobQ1Correct == OptionChoice.A) ? OptionChoice.D : OptionChoice.A;
-        bobStomp.send("/app/room/" + roomCode + "/answer", new BattleAnswerRequest(1, bobQ1Wrong));
-        assertThat(bobAcks.poll(5, TimeUnit.SECONDS).accepted()).isTrue();
-
         BattleRoomStateResponse bobState2 = objectMapper.readValue(
                 mockMvc.perform(post("/api/battle/rooms/" + roomCode + "/next")
-                                .header("Authorization", "Bearer " + bobToken))
+                                .header("Authorization", "Bearer " + bobToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(new BattleNextRequest(bobQ1Wrong))))
                         .andExpect(status().isOk())
                         .andReturn().getResponse().getContentAsString(),
                 BattleRoomStateResponse.class
         );
         OptionChoice bobQ2Correct = answersByQuestionText.get(bobState2.currentQuestion().questionText());
-        bobStomp.send("/app/room/" + roomCode + "/answer", new BattleAnswerRequest(2, bobQ2Correct));
-        assertThat(bobAcks.poll(5, TimeUnit.SECONDS).accepted()).isTrue();
-
         mockMvc.perform(post("/api/battle/rooms/" + roomCode + "/next")
-                        .header("Authorization", "Bearer " + bobToken))
+                        .header("Authorization", "Bearer " + bobToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new BattleNextRequest(bobQ2Correct))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("COMPLETED"));
 
         BattleRoomEvent completed = awaitEvent(aliceEvents, EventType.MATCH_COMPLETED, 5);
         assertThat(completed.winnerUsername()).isEqualTo("battle_alice");
-        assertThat(completed.leaderboard()).hasSize(2);
-        assertThat(completed.leaderboard().get(0).username()).isEqualTo("battle_alice");
-        assertThat(completed.leaderboard().get(0).rank()).isEqualTo(1);
-        assertThat(completed.leaderboard().get(0).score()).isEqualTo(200);
-        assertThat(completed.leaderboard().get(0).correctAnswers()).isEqualTo(2);
-        assertThat(completed.leaderboard().get(1).username()).isEqualTo("battle_bob");
-        assertThat(completed.leaderboard().get(1).rank()).isEqualTo(2);
-        assertThat(completed.leaderboard().get(1).score()).isEqualTo(100);
-        assertThat(completed.leaderboard().get(1).correctAnswers()).isEqualTo(1);
+        assertThat(completed.room().participants()).hasSize(2);
+        assertThat(completed.room().participants().get(0).username()).isEqualTo("battle_alice");
+        assertThat(completed.room().participants().get(0).rank()).isEqualTo(1);
+        assertThat(completed.room().participants().get(0).score()).isEqualTo(200);
+        assertThat(completed.room().participants().get(0).correctAnswers()).isEqualTo(2);
+        assertThat(completed.room().participants().get(1).username()).isEqualTo("battle_bob");
+        assertThat(completed.room().participants().get(1).rank()).isEqualTo(2);
+        assertThat(completed.room().participants().get(1).score()).isEqualTo(100);
+        assertThat(completed.room().participants().get(1).correctAnswers()).isEqualTo(1);
 
         // Full review with correct answers & explanations unlocks once COMPLETED
         mockMvc.perform(get("/api/battle/rooms/" + roomCode)
@@ -385,7 +364,7 @@ class BattleIntegrationTest {
                 .andExpect(jsonPath("$.currentQuestion.questionNumber").value(2));
 
         BattleRoomEvent progress = awaitEvent(bobEvents, EventType.PROGRESS_UPDATED, 5);
-        assertThat(progress.leaderboard()).allSatisfy(entry -> assertThat(entry.score()).isZero());
+        assertThat(progress.room().participants()).allSatisfy(entry -> assertThat(entry.score()).isZero());
 
         // Alice finishes Q2 via 1-click /next
         mockMvc.perform(post("/api/battle/rooms/" + roomCode + "/next")
@@ -445,11 +424,9 @@ class BattleIntegrationTest {
 
         BlockingQueue<BattleRoomEvent> aliceEvents = new LinkedBlockingQueue<>();
         BlockingQueue<BattleRoomEvent> bobEvents = new LinkedBlockingQueue<>();
-        BlockingQueue<BattleSubmissionAck> aliceAcks = new LinkedBlockingQueue<>();
 
         aliceStomp.subscribe("/topic/room/" + roomCode, eventHandler(aliceEvents));
         bobStomp.subscribe("/topic/room/" + roomCode, eventHandler(bobEvents));
-        aliceStomp.subscribe("/user/queue/battle", ackHandler(aliceAcks));
 
         Thread.sleep(200);
 
@@ -459,24 +436,23 @@ class BattleIntegrationTest {
         aliceStomp.send("/app/room/" + roomCode + "/start", new byte[0]);
         awaitEvent(aliceEvents, EventType.MATCH_STARTED, 5);
 
-        // Alice quickly answers Q1 right and advances; Bob stays stuck on Q1 without answering
+        // Alice quickly answers Q1 right and advances via /next; Bob stays stuck on Q1 without answering
         BattleRoomStateResponse aliceState1 = fetchRoomState(roomCode, aliceToken);
         OptionChoice q1Correct = answersByQuestionText.get(aliceState1.currentQuestion().questionText());
-        aliceStomp.send("/app/room/" + roomCode + "/answer", new BattleAnswerRequest(1, q1Correct));
-        assertThat(aliceAcks.poll(5, TimeUnit.SECONDS).accepted()).isTrue();
-
         mockMvc.perform(post("/api/battle/rooms/" + roomCode + "/next")
-                        .header("Authorization", "Bearer " + aliceToken))
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new BattleNextRequest(q1Correct))))
                 .andExpect(status().isOk());
 
         // Continuous 5-second battle timer expires and finalizes scores for everyone
         BattleRoomEvent completed = awaitEvent(bobEvents, EventType.MATCH_COMPLETED, 8);
         assertThat(completed.winnerUsername()).isEqualTo("battle_alice");
-        assertThat(completed.leaderboard().get(0).username()).isEqualTo("battle_alice");
-        assertThat(completed.leaderboard().get(0).score()).isEqualTo(100);
-        assertThat(completed.leaderboard().get(1).username()).isEqualTo("battle_bob");
-        assertThat(completed.leaderboard().get(1).score()).isEqualTo(0);
-        assertThat(completed.leaderboard().get(1).finished()).isFalse();
+        assertThat(completed.room().participants().get(0).username()).isEqualTo("battle_alice");
+        assertThat(completed.room().participants().get(0).score()).isEqualTo(100);
+        assertThat(completed.room().participants().get(1).username()).isEqualTo("battle_bob");
+        assertThat(completed.room().participants().get(1).score()).isEqualTo(0);
+        assertThat(completed.room().participants().get(1).finished()).isFalse();
 
         aliceStomp.disconnect();
         bobStomp.disconnect();
@@ -484,7 +460,7 @@ class BattleIntegrationTest {
 
     @Test
     void disconnectAndReconnect_restoresMatchStateAndCancelsWhenAllGraceExpires() throws Exception {
-        CreateRoomRequest createRequest = new CreateRoomRequest(Category.DSA, Difficulty.EASY, 1, 30, 4);
+        CreateRoomRequest createRequest = new CreateRoomRequest(Category.DSA, Difficulty.EASY, 2, 30, 4);
         MvcResult createResult = mockMvc.perform(post("/api/battle/rooms")
                         .header("Authorization", "Bearer " + aliceToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -503,10 +479,8 @@ class BattleIntegrationTest {
         StompSession bobStomp = connectWithToken(bobToken);
 
         BlockingQueue<BattleRoomEvent> bobEvents = new LinkedBlockingQueue<>();
-        BlockingQueue<BattleSubmissionAck> aliceAcks = new LinkedBlockingQueue<>();
 
         bobStomp.subscribe("/topic/room/" + roomCode, eventHandler(bobEvents));
-        aliceStomp.subscribe("/user/queue/battle", ackHandler(aliceAcks));
 
         Thread.sleep(200);
 
@@ -518,11 +492,13 @@ class BattleIntegrationTest {
         BattleRoomStateResponse aliceState1 = fetchRoomState(roomCode, aliceToken);
         OptionChoice q1Correct = answersByQuestionText.get(aliceState1.currentQuestion().questionText());
 
-        // Alice answers Q1 then disconnects STOMP abruptly
-        aliceStomp.send("/app/room/" + roomCode + "/answer", new BattleAnswerRequest(1, q1Correct));
-        BattleSubmissionAck ack = aliceAcks.poll(5, TimeUnit.SECONDS);
-        assertThat(ack).isNotNull();
-        assertThat(ack.accepted()).isTrue();
+        // Alice answers Q1 and moves to Q2 via /next, then disconnects STOMP abruptly
+        mockMvc.perform(post("/api/battle/rooms/" + roomCode + "/next")
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new BattleNextRequest(q1Correct))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.currentQuestion.questionNumber").value(2));
 
         aliceStomp.disconnect();
         BattleRoomEvent disconnectedEvent = awaitEvent(bobEvents, EventType.PLAYER_DISCONNECTED, 5);
@@ -534,8 +510,9 @@ class BattleIntegrationTest {
                         .header("Authorization", "Bearer " + aliceToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("IN_PROGRESS"))
-                .andExpect(jsonPath("$.currentQuestion.alreadyAnswered").value(true))
-                .andExpect(jsonPath("$.currentQuestion.selectedOption").value(q1Correct.name()));
+                .andExpect(jsonPath("$.currentQuestion.questionNumber").value(2))
+                .andExpect(jsonPath("$.questions[0].alreadyAnswered").value(true))
+                .andExpect(jsonPath("$.questions[0].selectedOption").value(q1Correct.name()));
 
         StompSession aliceReconnected = connectWithToken(aliceToken);
         awaitEvent(bobEvents, EventType.PLAYER_RECONNECTED, 5);
@@ -653,20 +630,6 @@ class BattleIntegrationTest {
             @Override
             public void handleFrame(StompHeaders headers, Object payload) {
                 queue.offer((BattleRoomEvent) payload);
-            }
-        };
-    }
-
-    private StompFrameHandler ackHandler(BlockingQueue<BattleSubmissionAck> queue) {
-        return new StompFrameHandler() {
-            @Override
-            public Type getPayloadType(StompHeaders headers) {
-                return BattleSubmissionAck.class;
-            }
-
-            @Override
-            public void handleFrame(StompHeaders headers, Object payload) {
-                queue.offer((BattleSubmissionAck) payload);
             }
         };
     }

@@ -37,15 +37,6 @@ public class PracticeController {
         return ResponseEntity.ok(practiceService.getCategoryStats(currentUser));
     }
 
-    @PostMapping("/{sessionId}/answer")
-    public ResponseEntity<PracticeAnswerFeedbackResponse> submitAnswer(
-            @AuthenticationPrincipal User currentUser,
-            @PathVariable Long sessionId,
-            @Valid @RequestBody PracticeAnswerRequest request
-    ) {
-        return ResponseEntity.ok(practiceService.submitAnswer(currentUser, sessionId, request));
-    }
-
     @PostMapping("/{sessionId}/next")
     public ResponseEntity<PracticeSessionResponse> nextQuestion(
             @AuthenticationPrincipal User currentUser,

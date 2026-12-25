@@ -156,7 +156,8 @@ export function PracticePage() {
     const targetSessionId = session.sessionId;
     const update = () => {
       const diffMs = deadlineMs - Date.now();
-      const nextSec = Math.max(0, Math.ceil(diffMs / 1000));
+      const rawSec = Math.max(0, Math.ceil(diffMs / 1000));
+      const nextSec = session.durationSeconds !== null ? Math.min(session.durationSeconds, rawSec) : rawSec;
       setRemainingSec(nextSec);
       if (diffMs <= 0 && !finalized) {
         finalized = true;

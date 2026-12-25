@@ -67,7 +67,7 @@ When you run `.\gradlew.bat bootRun` (local) or `java -jar app.jar` (Docker), Sp
 1. **Start Java:** [QuizRoyaleApplication.java](../backend/src/main/java/com/quizroyale/quiz_royale/QuizRoyaleApplication.java#L1-L15) calls `SpringApplication.run(...)`. `@EnableScheduling` turns on timed cleanup tasks.
 2. **Load settings:** Reads [application.properties](../backend/src/main/resources/application.properties). If `SPRING_PROFILES_ACTIVE=prod` is set, [application-prod.properties](../backend/src/main/resources/application-prod.properties) overrides matching keys.
 3. **Fix DB URL & open database pool:** [DatabaseUrlConfig.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/DatabaseUrlConfig.java) cleans up cloud PostgreSQL URLs before HikariCP opens database connections. Then Hibernate creates or updates all `9` tables.
-4. **Create app classes:** Spring creates the 8 repositories, 6 services (`BattleService` creates `256` room locks and `4` background timer threads), security rules, WebSocket rules, and 8 controllers.
+4. **Create app classes:** Spring creates the 8 repositories, 6 services (`BattleService` creates `1024` room locks and `8` background timer threads), security rules, WebSocket rules, and 8 controllers.
 5. **Seed starter data:** [DataInitializer.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/DataInitializer.java#L20-L58) checks the admin password (required to be strong in production), creates the `ADMIN` account if missing, and loads `1,000` questions from [questions-seed.csv](../backend/src/main/resources/data/questions-seed.csv) **only when `app.seed.questions=true` and the `questions` table is empty**.
 6. **Start listening:** Tomcat opens port `8080` (or `$PORT` in the cloud). `GET /api/auth/health` now returns `200 {"status":"UP"}`.
 
@@ -90,7 +90,7 @@ When you run `.\gradlew.bat bootRun` (local) or `java -jar app.jar` (Docker), Sp
 | `25` | `spring-boot-starter-websocket` | `/ws` connections, STOMP messaging, and `SimpleBroker`. |
 | `26` | `developmentOnly 'spring-boot-devtools'` | Auto-restarts locally when you save; removed from production builds. |
 | `27, 35` | `runtimeOnly` PostgreSQL and H2 drivers | Keeps our code independent from one specific database vendor. |
-| `28–33` | Test libraries + JUnit Platform | Runs all `91` tests across `16` suites. |
+| `28–33` | Test libraries + JUnit Platform | Runs all `88` tests across `16` suites. |
 | `38–40` | `jjwt` `0.12.6` (`api`, `impl`, `jackson`) | Creates and verifies JWT login tokens. |
 
 ---
@@ -236,7 +236,7 @@ sequenceDiagram
     C->>INT: "STOMP CONNECT + Authorization Bearer token"
     Note over INT: "Line 77 edits the live message headers, verifies token, saves User"
     INT-->>C: "CONNECTED"
-    C->>INT: "SUBSCRIBE /topic/room/K7M2P9 and /user/queue/battle"
+    C->>INT: "SUBSCRIBE /topic/room/K7M2P9 and /user/queue/errors"
     INT->>BRK: "User is attached -> save subscription"
     C->>INT: "SEND /app/room/K7M2P9/ready {ready: true}"
     INT->>CTRL: "Runs toggleReady()"
@@ -335,7 +335,7 @@ flowchart LR
 | `55–62` | `handleMissingPart` | CSV upload missing the `"file"` field (`400`). |
 | `64–72` | `handleMaxUploadSize` | CSV file larger than `5 MB` (`413`). |
 
-*(Live WebSocket errors inside `@MessageMapping` methods are caught separately in [BattleWebSocketController.java Lines 60–69](../backend/src/main/java/com/quizroyale/quiz_royale/controllers/battle/BattleWebSocketController.java#L60-L69) and sent only to that user on `/user/queue/errors`.)*
+*(Live WebSocket errors inside `@MessageMapping` methods are caught separately in [BattleWebSocketController.java Lines 50–59](../backend/src/main/java/com/quizroyale/quiz_royale/controllers/battle/BattleWebSocketController.java#L50-L59) and sent only to that user on `/user/queue/errors`.)*
 
 ---
 
@@ -350,4 +350,4 @@ flowchart LR
 | `new JwtAuthenticationFilter()` (no `@Component`) | [SecurityConfig.java#L89](../backend/src/main/java/com/quizroyale/quiz_royale/config/SecurityConfig.java#L89) | Filter runs twice on every request. |
 | `/ws/**` `.permitAll()` | [SecurityConfig.java#L83](../backend/src/main/java/com/quizroyale/quiz_royale/config/SecurityConfig.java#L83) | Browsers cannot open the initial WebSocket connection at all. |
 | `MessageHeaderAccessor.getAccessor(...)` | [WebSocketConfig.java#L77](../backend/src/main/java/com/quizroyale/quiz_royale/config/WebSocketConfig.java#L77) | `.wrap(...)` loses the logged-in user on later STOMP messages. |
-| `TransactionTemplate` inside `synchronized(lock)` | [BattleService.java#L506-L574](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L506-L574) | Method-level `@Transactional` unlocks before saving, letting two threads read stale scores. |
+| `TransactionTemplate` inside `synchronized(lock)` | [BattleService.java#L499-L570](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L499-L570) | Method-level `@Transactional` unlocks before saving, letting two threads read stale scores. |

@@ -1,6 +1,5 @@
 package com.quizroyale.quiz_royale.services.battle;
 
-import com.quizroyale.quiz_royale.dto.battle.BattleAnswerRequest;
 import com.quizroyale.quiz_royale.dto.battle.BattleLeaderboardEntry;
 import com.quizroyale.quiz_royale.dto.battle.BattleNextRequest;
 import com.quizroyale.quiz_royale.dto.battle.BattleQuestionReviewView;
@@ -8,7 +7,6 @@ import com.quizroyale.quiz_royale.dto.battle.BattleQuestionView;
 import com.quizroyale.quiz_royale.dto.battle.BattleRoomEvent;
 import com.quizroyale.quiz_royale.dto.battle.BattleRoomEvent.EventType;
 import com.quizroyale.quiz_royale.dto.battle.BattleRoomStateResponse;
-import com.quizroyale.quiz_royale.dto.battle.BattleSubmissionAck;
 import com.quizroyale.quiz_royale.dto.battle.CreateRoomRequest;
 import com.quizroyale.quiz_royale.entities.battle.BattleAnswer;
 import com.quizroyale.quiz_royale.entities.battle.BattleParticipant;
@@ -65,7 +63,7 @@ public class BattleService {
     private static final int ROOM_CODE_LENGTH = 6;
     private static final String ROOM_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private static final int POINTS_PER_CORRECT = 100;
-    private static final int LOCK_STRIPES = 256;
+    private static final int LOCK_STRIPES = 1024;
     private static final Duration FINISHED_ROOM_TTL = Duration.ofMinutes(30);
     private static final Duration WAITING_ROOM_TTL = Duration.ofMinutes(120);
 
@@ -80,8 +78,11 @@ public class BattleService {
 
     private final long disconnectGraceSeconds;
 
+    @Value("${app.match.launch-countdown-ms:1650}")
+    private long launchCountdownMs = 1650L;
+
     private final SecureRandom random = new SecureRandom();
-    private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(4, r -> {
+    private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(8, r -> {
         Thread thread = new Thread(r, "battle-scheduler");
         thread.setDaemon(true);
         return thread;
@@ -443,17 +444,18 @@ public class BattleService {
                 );
 
                 Instant now = Instant.now();
-                Instant deadline = now.plusSeconds(room.getDurationSeconds());
+                Instant startedAt = now.plusMillis(launchCountdownMs);
+                Instant deadline = startedAt.plusSeconds(room.getDurationSeconds());
                 deadlineHolder[0] = deadline;
 
                 room.setStatus(RoomStatus.IN_PROGRESS);
-                room.setStartedAt(now);
+                room.setStartedAt(startedAt);
                 room.setMatchDeadline(deadline);
 
                 for (BattleParticipant p : room.getParticipants()) {
                     p.setReady(true);
                     p.setCurrentQuestionIndex(0);
-                    p.setQuestionStartedAt(now);
+                    p.setQuestionStartedAt(startedAt);
                     p.setAnsweredCount(0);
                     p.setFinished(false);
                     p.setScore(0);
@@ -481,105 +483,6 @@ public class BattleService {
         publishEvents(outboundEvents);
         scheduleMatchTimeout(code, deadlineHolder[0]);
         return response;
-    }
-
-    public void submitAnswer(String username, String rawRoomCode, BattleAnswerRequest request) {
-        Instant now = Instant.now();
-        if (request == null || request.selectedOption() == null || request.questionNumber() < 1) {
-            int qNum = (request != null) ? request.questionNumber() : 0;
-            BattleSubmissionAck invalidAck = new BattleSubmissionAck(
-                    false, qNum, null,
-                    "Valid questionNumber (>= 1) and selectedOption (A, B, C, or D) are required",
-                    now
-            );
-            messagingTemplate.convertAndSendToUser(username, "/queue/battle", invalidAck);
-            return;
-        }
-
-        String code = normalizeCode(rawRoomCode);
-        Object lock = lockFor(code);
-
-        BattleSubmissionAck ack;
-        List<BattleRoomEvent> outboundEvents = new ArrayList<>();
-        boolean expiredNow = false;
-
-        synchronized (lock) {
-            SubmissionOutcome outcome = transactionTemplate.execute(status -> {
-                User user = userRepository.findByUsername(username).orElse(null);
-                BattleRoom room = roomRepository.findByRoomCode(code).orElse(null);
-
-                if (user == null || room == null) {
-                    return SubmissionOutcome.rejected(request.questionNumber(), "Room or user not found", now);
-                }
-                if (room.getStatus() != RoomStatus.IN_PROGRESS) {
-                    return SubmissionOutcome.rejected(request.questionNumber(), "Match is not in progress", now);
-                }
-                if (room.getMatchDeadline() != null && now.isAfter(room.getMatchDeadline())) {
-                    finalizeMatch(room, now, "Battle timer ended — final scores locked!", outboundEvents);
-                    return SubmissionOutcome.expired(request.questionNumber(), now);
-                }
-
-                BattleParticipant participant = participantRepository
-                        .findByRoomIdAndUserId(room.getId(), user.getId())
-                        .orElse(null);
-                if (participant == null) {
-                    return SubmissionOutcome.rejected(request.questionNumber(), "You are not a participant in this room", now);
-                }
-                if (participant.isFinished()) {
-                    return SubmissionOutcome.rejected(request.questionNumber(), "You already finished all questions", now);
-                }
-
-                int expectedOrder = participant.getCurrentQuestionIndex();
-                if (request.questionNumber() - 1 != expectedOrder) {
-                    return SubmissionOutcome.rejected(request.questionNumber(), "Question is not your active question", now);
-                }
-
-                BattleQuestion activeQuestion = battleQuestionRepository
-                        .findByRoomIdAndQuestionOrder(room.getId(), expectedOrder)
-                        .orElse(null);
-                if (activeQuestion == null) {
-                    return SubmissionOutcome.rejected(request.questionNumber(), "Active question not found", now);
-                }
-
-                if (answerRepository.existsByBattleQuestionIdAndUserId(activeQuestion.getId(), user.getId())) {
-                    return SubmissionOutcome.rejected(
-                            request.questionNumber(),
-                            "Duplicate submission: you already answered this question",
-                            now
-                    );
-                }
-
-                recordParticipantAnswer(user, room, participant, activeQuestion, request.selectedOption(), now);
-
-                BattleRoom saved = roomRepository.save(room);
-                outboundEvents.add(roomUpdateEvent(
-                        EventType.PROGRESS_UPDATED,
-                        code,
-                        username + " answered question " + request.questionNumber() + " of " + saved.getQuestionCount(),
-                        buildStateResponse(saved, null)
-                ));
-
-                BattleSubmissionAck acceptedAck = new BattleSubmissionAck(
-                        true,
-                        request.questionNumber(),
-                        request.selectedOption().name(),
-                        null,
-                        now
-                );
-                return new SubmissionOutcome(acceptedAck, false);
-            });
-
-            ack = outcome.ack();
-            expiredNow = outcome.timerExpired();
-        }
-
-        if (expiredNow) {
-            cancelRoomTimer(code);
-        }
-
-        // Send private acknowledgement WITHOUT spoiling right/wrong before match end
-        messagingTemplate.convertAndSendToUser(username, "/queue/battle", ack);
-        publishEvents(outboundEvents);
     }
 
     public BattleRoomStateResponse advanceQuestion(User user, String rawRoomCode) {
@@ -762,7 +665,6 @@ public class BattleService {
                 saved.getRoomCode(),
                 eventMessage,
                 finalState,
-                finalState.participants(),
                 finalState.winnerUsername(),
                 now
         ));
@@ -1239,7 +1141,9 @@ public class BattleService {
 
         long remainingSeconds = 0L;
         if (inProgress && room.getMatchDeadline() != null) {
-            remainingSeconds = Math.max(0L, Duration.between(Instant.now(), room.getMatchDeadline()).getSeconds());
+            long msLeft = Duration.between(Instant.now(), room.getMatchDeadline()).toMillis();
+            long rawSeconds = (msLeft <= 0) ? 0L : (long) Math.ceil(msLeft / 1000.0);
+            remainingSeconds = Math.min(room.getDurationSeconds(), rawSeconds);
         }
 
         String winnerUsername = null;
@@ -1336,7 +1240,6 @@ public class BattleService {
                 roomCode,
                 message,
                 state,
-                state.participants(),
                 state.winnerUsername(),
                 Instant.now()
         );
@@ -1388,22 +1291,6 @@ public class BattleService {
             }
         }
         throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Unable to generate unique room code");
-    }
-
-    private record SubmissionOutcome(BattleSubmissionAck ack, boolean timerExpired) {
-        static SubmissionOutcome rejected(int questionNumber, String reason, Instant timestamp) {
-            return new SubmissionOutcome(
-                    new BattleSubmissionAck(false, questionNumber, null, reason, timestamp),
-                    false
-            );
-        }
-
-        static SubmissionOutcome expired(int questionNumber, Instant timestamp) {
-            return new SubmissionOutcome(
-                    new BattleSubmissionAck(false, questionNumber, null, "Battle time expired", timestamp),
-                    true
-            );
-        }
     }
 
     private record AdvanceOutcome(BattleRoomStateResponse response, boolean cancelTimer) {}

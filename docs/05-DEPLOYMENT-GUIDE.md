@@ -1,6 +1,6 @@
 # 05 — Testing, Docker & Putting the App Online
 
-> **What this guide covers:** How our **91 automated tests** work, how `backend/Dockerfile` packages the server, how dev and production settings differ, and how to host Quiz Royale on **Vercel** (frontend), **Render / Railway** (backend), and **Managed PostgreSQL** (database).
+> **What this guide covers:** How our **88 automated tests** work, how `backend/Dockerfile` packages the server, how dev and production settings differ, and how to host Quiz Royale on **Vercel** (frontend), **Render / Railway** (backend), and **Managed PostgreSQL** (database).
 >
 > Written in short, plain sentences with **no analogies**. Previous: [04 — Frontend & TypeScript Guide](./04-FRONTEND-AND-REALTIME-GUIDE.md) · Next: [06 — Practice & Battle Deep Dive](./06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md)
 
@@ -12,7 +12,7 @@
 2. [Why We Chose This Setup (and Not Alternatives)](#2-why-we-chose-this-setup-and-not-alternatives)
 3. [Docker, Git & Environment Files](#3-docker-git--environment-files)
 4. [Local Dev vs Production Settings](#4-local-dev-vs-production-settings)
-5. [How the 91 Automated Tests Work (All 16 Files)](#5-how-the-91-automated-tests-work-all-16-files)
+5. [How the 88 Automated Tests Work (All 16 Files)](#5-how-the-88-automated-tests-work-all-16-files)
 6. [Step-by-Step Cloud Deploy](#6-step-by-step-cloud-deploy)
 7. [Self-Hosted VPS Option](#7-self-hosted-vps-option)
 8. [Checks & Common Problems](#8-checks--common-problems)
@@ -107,11 +107,11 @@ Line-by-line:
 
 ---
 
-## 5. How the 91 Automated Tests Work (All 16 Files)
+## 5. How the 88 Automated Tests Work (All 16 Files)
 
 Our tests are split into **3 levels**, from fastest to most complete:
 
-1. **Unit tests (`7` files, `59` tests):** Test one class by itself using fake (`Mockito`) dependencies. No Spring startup and no database, so they finish in milliseconds.
+1. **Unit tests (`7` files, `56` tests):** Test one class by itself using fake (`Mockito`) dependencies. No Spring startup and no database, so they finish in milliseconds.
 2. **Database tests (`2` files, `10` tests):** `@DataJpaTest` starts only H2 + repositories to test real SQL queries and CSV duplicate checks.
 3. **Full integration tests (`7` files, `22` tests):** `@SpringBootTest` starts the full app:
    - HTTP tests use `MockMvc` to call endpoints through real JWT security.
@@ -124,8 +124,8 @@ Our tests are split into **3 levels**, from fastest to most complete:
 | **Full** | [`AuthAndUserIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/AuthAndUserIntegrationTest.java#L1-L199) | `199` | `5` | Register, password rules, login JWT, `/api/users/me`, logout cleanup. |
 | **Full** | [`AdminQuestionIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/AdminQuestionIntegrationTest.java#L1-L202) | `202` | `3` | `PLAYER` blocked with `403`, `ADMIN` CRUD allowed, duplicate conflict `409`. |
 | **Full** | [`QuestionCatalogAndImportIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/QuestionCatalogAndImportIntegrationTest.java#L1-L140) | `140` | `3` | `/api/questions/categories` counts and CSV upload endpoint. |
-| **Full** | [`PracticeIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/PracticeIntegrationTest.java#L1-L333) | `333` | `3` | Practice flow, unseen draw, hard-delete snapshot safety, stats. |
-| **Full** | [`BattleIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/BattleIntegrationTest.java#L1-L686) | `686` | `5` | Live battle REST + STOMP flow, private acks, `1s` disconnect grace, host change, ranks. |
+| **Full** | [`PracticeIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/PracticeIntegrationTest.java#L1-L319) | `319` | `3` | Practice flow, unseen draw, hard-delete snapshot safety, stats. |
+| **Full** | [`BattleIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/BattleIntegrationTest.java#L1-L649) | `649` | `5` | Live battle REST + STOMP flow, 1-click `/next`, `1s` disconnect grace, reconnect restore, ranks. |
 | **Full** | [`WebSocketFoundationIntegrationTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/WebSocketFoundationIntegrationTest.java#L1-L154) | `154` | `2` | Rejects bad JWT on `CONNECT`; echoes `/app/ping` and `/app/ping/private`. |
 | **DB** | [`QuestionRepositoryTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/repositories/question/QuestionRepositoryTest.java#L1-L110) | `110` | `4` | Case-insensitive duplicate check and 1-query `GROUP BY` counts. |
 | **DB** | [`QuestionImportServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/question/QuestionImportServiceTest.java#L1-L167) | `167` | `6` | Quoted CSV fields, BOM strip, aliases, duplicates, invalid rows. |
@@ -134,8 +134,8 @@ Our tests are split into **3 levels**, from fastest to most complete:
 | **Unit** | [`JwtServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/user/JwtServiceTest.java#L1-L65) | `65` | `4` | Signs tokens, reads username, rejects edited or expired tokens. |
 | **Unit** | [`UserServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/user/UserServiceTest.java#L1-L256) | `256` | `13` | Password policy, duplicate checks, BCrypt hashing, portal role checks. |
 | **Unit** | [`QuestionServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/question/QuestionServiceTest.java#L1-L220) | `220` | `9` | Picks unseen questions first, falls back to random after running out. |
-| **Unit** | [`PracticeServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/practice/PracticeServiceTest.java#L1-L282) | `282` | `9` | Answer lock, timeout finish, logout cleanup, stale session cleanup. |
-| **Unit** | [`BattleServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/battle/BattleServiceTest.java#L1-L471) | `471` | `13` | Room rules, tie-breakers, multi-tab sessions, grace timeout, host promotion, cleanup. |
+| **Unit** | [`PracticeServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/practice/PracticeServiceTest.java#L1-L254) | `254` | `8` | 1-click `/next` + stats, `1.65s` countdown buffer, timeout finish, logout and stale cleanup. |
+| **Unit** | [`BattleServiceTest.java`](../backend/src/test/java/com/quizroyale/quiz_royale/services/battle/BattleServiceTest.java#L1-L408) | `408` | `11` | Room rules (up to `16` max players), tie-breakers, 1-click `advanceQuestion`, leave and cleanup. |
 
 ### Run Tests & Build Locally
 

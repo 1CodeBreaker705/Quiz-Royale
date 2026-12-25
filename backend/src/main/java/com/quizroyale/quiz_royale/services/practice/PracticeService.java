@@ -13,6 +13,7 @@ import com.quizroyale.quiz_royale.entities.user.User;
 import com.quizroyale.quiz_royale.repositories.practice.PracticeSessionRepository;
 import com.quizroyale.quiz_royale.repositories.practice.UserCategoryStatsRepository;
 import com.quizroyale.quiz_royale.services.question.QuestionService;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -33,6 +34,9 @@ public class PracticeService {
     private final PracticeSessionRepository practiceSessionRepository;
     private final QuestionService questionService;
     private final UserCategoryStatsRepository userCategoryStatsRepository;
+
+    @Value("${app.match.launch-countdown-ms:1650}")
+    private long launchCountdownMs = 1650L;
 
     public PracticeService(
             PracticeSessionRepository practiceSessionRepository,
@@ -74,13 +78,15 @@ public class PracticeService {
 
         Integer durationSeconds = null;
         Instant now = Instant.now();
+        Instant startedAt = now;
         Instant sessionDeadline = null;
 
         if (request.mode() == PracticeMode.TIMED) {
             durationSeconds = (request.durationSeconds() != null)
                     ? request.durationSeconds()
                     : DEFAULT_DURATION_SECONDS;
-            sessionDeadline = now.plusSeconds(durationSeconds);
+            startedAt = now.plusMillis(launchCountdownMs);
+            sessionDeadline = startedAt.plusSeconds(durationSeconds);
         }
 
         PracticeSession session = new PracticeSession(
@@ -90,7 +96,7 @@ public class PracticeService {
                 request.mode(),
                 durationSeconds,
                 selected.size(),
-                now,
+                startedAt,
                 sessionDeadline
         );
 
@@ -100,54 +106,6 @@ public class PracticeService {
 
         PracticeSession saved = practiceSessionRepository.save(session);
         return PracticeSessionResponse.from(saved);
-    }
-
-    @Transactional
-    public PracticeAnswerFeedbackResponse submitAnswer(
-            User currentUser,
-            Long sessionId,
-            PracticeAnswerRequest request
-    ) {
-        PracticeSession session = loadOwnedSession(currentUser, sessionId);
-
-        if (session.getStatus() == PracticeStatus.COMPLETED) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Practice session is already completed");
-        }
-
-        PracticeQuestion current = session.getQuestions().get(session.getCurrentQuestionIndex());
-        Instant now = Instant.now();
-
-        if (finalizeExpiredSessionIfNeeded(session, now)) {
-            practiceSessionRepository.save(session);
-            return new PracticeAnswerFeedbackResponse(
-                    session.getId(),
-                    current.getQuestionOrder() + 1,
-                    false,
-                    null,
-                    session.getTotalQuestions(),
-                    false
-            );
-        }
-
-        if (current.isAnswered()) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT,
-                    "Current question has already been answered. Move to the next question."
-            );
-        }
-
-        recordAnswer(currentUser, session, current, request.selectedOption(), now);
-        practiceSessionRepository.save(session);
-
-        boolean hasNext = (session.getCurrentQuestionIndex() + 1) < session.getTotalQuestions();
-        return new PracticeAnswerFeedbackResponse(
-                session.getId(),
-                current.getQuestionOrder() + 1,
-                true,
-                request.selectedOption().name(),
-                session.getTotalQuestions(),
-                hasNext
-        );
     }
 
     @Transactional

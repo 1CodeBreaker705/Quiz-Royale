@@ -18,7 +18,7 @@ public record CreateRoomRequest(
         Integer durationSeconds,
 
         @Min(value = 2, message = "Max players must be at least 2")
-        @Max(value = 8, message = "Max players cannot exceed 8")
+        @Max(value = 16, message = "Max players cannot exceed 16")
         Integer maxPlayers
 ) {
     public CreateRoomRequest {

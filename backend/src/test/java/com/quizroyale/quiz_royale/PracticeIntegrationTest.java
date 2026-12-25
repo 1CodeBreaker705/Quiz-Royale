@@ -155,25 +155,11 @@ class PracticeIntegrationTest {
                 .andExpect(jsonPath("$.review.length()").value(0))
                 .andExpect(jsonPath("$.currentQuestion.questionNumber").value(2));
 
-        // Direct /answer endpoint also stays spoiler-free and rejects duplicate picks
-        mockMvc.perform(post("/api/practice/" + sessionId + "/answer")
+        // Finishing last question via 1-click /next unlocks score, right/wrong flags, and explanations
+        mockMvc.perform(post("/api/practice/" + sessionId + "/next")
                         .header("Authorization", "Bearer " + playerToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(new PracticeAnswerRequest(OptionChoice.C))))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.accepted").value(true))
-                .andExpect(jsonPath("$.selectedOption").value("C"))
-                .andExpect(jsonPath("$.hasNextQuestion").value(false));
-
-        mockMvc.perform(post("/api/practice/" + sessionId + "/answer")
-                        .header("Authorization", "Bearer " + playerToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(new PracticeAnswerRequest(OptionChoice.B))))
-                .andExpect(status().isConflict());
-
-        // Finishing last question unlocks score, right/wrong flags, and explanations
-        mockMvc.perform(post("/api/practice/" + sessionId + "/next")
-                        .header("Authorization", "Bearer " + playerToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("COMPLETED"))
                 .andExpect(jsonPath("$.score").value(1))

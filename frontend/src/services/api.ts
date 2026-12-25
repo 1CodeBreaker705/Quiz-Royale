@@ -8,7 +8,6 @@ import type {
   CsvImportResponse,
   Difficulty,
   OptionChoice,
-  PracticeAnswerFeedbackResponse,
   PracticeMode,
   PracticeSessionResponse,
   QuestionRequest,
@@ -125,11 +124,6 @@ export const practiceApi = {
     excludeQuestionIds?: number[];
   }) => apiFetch<PracticeSessionResponse>('/api/practice/start', { method: 'POST', body: JSON.stringify(payload) }),
   getSession: (sessionId: number) => apiFetch<PracticeSessionResponse>(`/api/practice/${sessionId}`),
-  submitAnswer: (sessionId: number, selectedOption: OptionChoice) =>
-    apiFetch<PracticeAnswerFeedbackResponse>(`/api/practice/${sessionId}/answer`, {
-      method: 'POST',
-      body: JSON.stringify({ selectedOption }),
-    }),
   nextQuestion: (sessionId: number, selectedOption?: OptionChoice) =>
     apiFetch<PracticeSessionResponse>(`/api/practice/${sessionId}/next`, {
       method: 'POST',

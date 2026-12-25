@@ -232,7 +232,7 @@ Implements `java.security.Principal` (`getName()` returns `username`, `Lines 45�
 - Method `recordAttempt(isCorrect)` (`Lines 41–46`) updates totals. These rows are **never auto-deleted**.
 
 ### 5.6 [BattleRoom.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/battle/BattleRoom.java#L1-L172) (`battle_rooms`)
-- `id` (`PK`), `room_code` (`UNIQUE`, max `8` — stores `6`-char codes without `0/O/1/I`), `host_user_id` (`FK`), nullable `category` and `difficulty`, `question_count` (`1–50`), `duration_seconds` (`5–1800`), `max_players` (`2–8`), `status` (`WAITING | IN_PROGRESS | COMPLETED | CANCELLED`), `match_deadline`, `created_at`, `started_at`, `completed_at`.
+- `id` (`PK`), `room_code` (`UNIQUE`, max `8` — stores `6`-char codes without `0/O/1/I`), `host_user_id` (`FK`), nullable `category` and `difficulty`, `question_count` (`1–50`), `duration_seconds` (`5–1800`), `max_players` (`2–16`), `status` (`WAITING | IN_PROGRESS | COMPLETED | CANCELLED`), `match_deadline`, `created_at`, `started_at`, `completed_at`.
 - Holds `participants` (ordered by `joinedAt ASC, id ASC`) and `questions` (ordered by `questionOrder ASC`), with `addParticipant`, `removeParticipant`, and `addQuestion` helpers (`Lines 91–104`).
 
 ### 5.7 [BattleParticipant.java](../backend/src/main/java/com/quizroyale/quiz_royale/entities/battle/BattleParticipant.java#L1-L145) (`battle_participants`)

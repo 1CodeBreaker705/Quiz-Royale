@@ -44,7 +44,10 @@ public record PracticeSessionResponse(
         if (!completed) {
             if (session.getMode() == PracticeMode.TIMED && session.getSessionDeadline() != null) {
                 long msLeft = Duration.between(Instant.now(), session.getSessionDeadline()).toMillis();
-                remainingSeconds = (msLeft <= 0) ? 0L : (long) Math.ceil(msLeft / 1000.0);
+                long rawSeconds = (msLeft <= 0) ? 0L : (long) Math.ceil(msLeft / 1000.0);
+                remainingSeconds = (session.getDurationSeconds() != null)
+                        ? Math.min(session.getDurationSeconds().longValue(), rawSeconds)
+                        : rawSeconds;
             }
             questions = session.getQuestions().stream()
                     .map(q -> PracticeQuestionView.from(q, false))

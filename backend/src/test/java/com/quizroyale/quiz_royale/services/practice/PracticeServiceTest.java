@@ -80,12 +80,14 @@ class PracticeServiceTest {
             return s;
         });
 
+        Instant beforeStart = Instant.now();
         PracticeSessionResponse response = practiceService.startSession(player, request);
 
         assertThat(response.sessionId()).isEqualTo(100L);
         assertThat(response.mode()).isEqualTo("TIMED");
         assertThat(response.durationSeconds()).isEqualTo(180);
-        assertThat(response.sessionDeadline()).isNotNull();
+        assertThat(response.remainingSeconds()).isEqualTo(180L);
+        assertThat(response.sessionDeadline()).isAfter(beforeStart.plusSeconds(180));
         assertThat(response.score()).isZero();
         assertThat(response.review()).isEmpty();
         assertThat(response.currentQuestion().correctOption()).isNull();
@@ -149,37 +151,6 @@ class PracticeServiceTest {
     }
 
     @Test
-    void submitAnswer_recordsWithoutSpoilersUpdatesStatsAndRejectsDuplicate() {
-        PracticeSession session = buildSession(player, PracticeMode.UNTIMED, null);
-        when(practiceSessionRepository.findById(100L)).thenReturn(Optional.of(session));
-        when(userCategoryStatsRepository.findByUserIdAndCategory(1L, Category.DSA)).thenReturn(Optional.empty());
-
-        PracticeAnswerFeedbackResponse ack = practiceService.submitAnswer(
-                player, 100L, new PracticeAnswerRequest(OptionChoice.A)
-        );
-
-        assertThat(ack.accepted()).isTrue();
-        assertThat(ack.selectedOption()).isEqualTo("A");
-        assertThat(ack.hasNextQuestion()).isTrue();
-        verify(userCategoryStatsRepository).save(any(UserCategoryStats.class));
-
-        // Even after answering Q1, live session hides score, right/wrong, and explanations until COMPLETED
-        PracticeSessionResponse inProgress = practiceService.getSession(player, 100L);
-        assertThat(inProgress.score()).isZero();
-        assertThat(inProgress.answeredCount()).isEqualTo(1);
-        assertThat(inProgress.review()).isEmpty();
-        assertThat(inProgress.currentQuestion().correctOption()).isNull();
-        assertThat(inProgress.currentQuestion().explanation()).isNull();
-
-        assertThatThrownBy(() -> practiceService.submitAnswer(
-                player, 100L, new PracticeAnswerRequest(OptionChoice.B)
-        ))
-                .isInstanceOf(ResponseStatusException.class)
-                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
-                .isEqualTo(HttpStatus.CONFLICT);
-    }
-
-    @Test
     void nextQuestion_requiresOptionAdvancesHiddenAndUnlocksReviewAfterFinalQuestion() {
         PracticeSession session = buildSession(player, PracticeMode.UNTIMED, null);
         when(practiceSessionRepository.findById(100L)).thenReturn(Optional.of(session));
@@ -206,6 +177,7 @@ class PracticeServiceTest {
         PracticeSessionResponse completed = practiceService.nextQuestion(
                 player, 100L, new PracticeAnswerRequest(OptionChoice.B)
         );
+        verify(userCategoryStatsRepository, org.mockito.Mockito.times(2)).save(any(UserCategoryStats.class));
         assertThat(completed.status()).isEqualTo(PracticeStatus.COMPLETED.name());
         assertThat(completed.currentQuestion()).isNull();
         assertThat(completed.questions()).isEmpty();

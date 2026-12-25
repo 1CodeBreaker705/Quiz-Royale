@@ -116,15 +116,6 @@ export interface PracticeSessionResponse {
   review: PracticeQuestionView[];
 }
 
-export interface PracticeAnswerFeedbackResponse {
-  sessionId: number;
-  questionNumber: number;
-  accepted: boolean;
-  selectedOption: OptionChoice | null;
-  totalQuestions: number;
-  hasNextQuestion: boolean;
-}
-
 export interface CategoryStatsResponse {
   category: Category;
   displayName: string;
@@ -218,16 +209,7 @@ export interface BattleRoomEvent {
   roomCode: string;
   message: string;
   room: BattleRoomStateResponse | null;
-  leaderboard: BattleLeaderboardEntry[] | null;
   winnerUsername: string | null;
-  timestamp: string;
-}
-
-export interface BattleSubmissionAck {
-  accepted: boolean;
-  questionNumber: number;
-  selectedOption: OptionChoice | null;
-  reason: string | null;
   timestamp: string;
 }
 

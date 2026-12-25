@@ -293,8 +293,8 @@ export function BattleRoomPage() {
     (ev: BattleRoomEvent) => {
       setEventsLog((prev) => [{ id: Date.now() + Math.random(), text: ev.message, type: ev.type }, ...prev.slice(0, 19)]);
 
-      if (ev.leaderboard) {
-        setLeaderboard(ev.leaderboard);
+      if (ev.room?.participants) {
+        setLeaderboard(ev.room.participants);
       }
 
       if (ev.room) {
@@ -365,7 +365,8 @@ export function BattleRoomPage() {
     const deadlineMs = new Date(room.matchDeadline).getTime();
     const tick = () => {
       const diff = deadlineMs - Date.now();
-      const nextSec = Math.max(0, Math.ceil(diff / 1000));
+      const rawSec = Math.max(0, Math.ceil(diff / 1000));
+      const nextSec = Math.min(room.durationSeconds, rawSec);
       setRemainingSec(nextSec);
       if (diff <= -800 && !fallbackTriggered) {
         fallbackTriggered = true;

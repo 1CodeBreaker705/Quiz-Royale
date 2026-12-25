@@ -1,14 +1,12 @@
 package com.quizroyale.quiz_royale.dto.battle;
 
 import java.time.Instant;
-import java.util.List;
 
 public record BattleRoomEvent(
         EventType type,
         String roomCode,
         String message,
         BattleRoomStateResponse room,
-        List<BattleLeaderboardEntry> leaderboard,
         String winnerUsername,
         Instant timestamp
 ) {

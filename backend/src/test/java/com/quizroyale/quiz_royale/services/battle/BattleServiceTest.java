@@ -1,12 +1,10 @@
 package com.quizroyale.quiz_royale.services.battle;
 
-import com.quizroyale.quiz_royale.dto.battle.BattleAnswerRequest;
 import com.quizroyale.quiz_royale.dto.battle.BattleLeaderboardEntry;
 import com.quizroyale.quiz_royale.dto.battle.BattleNextRequest;
 import com.quizroyale.quiz_royale.dto.battle.BattleQuestionView;
 import com.quizroyale.quiz_royale.dto.battle.BattleRoomEvent;
 import com.quizroyale.quiz_royale.dto.battle.BattleRoomStateResponse;
-import com.quizroyale.quiz_royale.dto.battle.BattleSubmissionAck;
 import com.quizroyale.quiz_royale.dto.battle.CreateRoomRequest;
 import com.quizroyale.quiz_royale.entities.battle.BattleParticipant;
 import com.quizroyale.quiz_royale.entities.battle.BattleQuestion;
@@ -115,7 +113,7 @@ class BattleServiceTest {
             return room;
         });
 
-        CreateRoomRequest request = new CreateRoomRequest(Category.DSA, Difficulty.EASY, 25, 180, 4);
+        CreateRoomRequest request = new CreateRoomRequest(Category.DSA, Difficulty.EASY, 25, 180, 16);
         BattleRoomStateResponse response = battleService.createRoom(alice, request);
 
         assertThat(response.roomCode()).hasSize(6);
@@ -123,7 +121,7 @@ class BattleServiceTest {
         assertThat(response.hostUsername()).isEqualTo("alice");
         assertThat(response.questionCount()).isEqualTo(25);
         assertThat(response.durationSeconds()).isEqualTo(180);
-        assertThat(response.maxPlayers()).isEqualTo(4);
+        assertThat(response.maxPlayers()).isEqualTo(16);
         assertThat(response.participants()).hasSize(1);
         assertThat(response.participants().get(0).host()).isTrue();
         assertThat(response.participants().get(0).ready()).isTrue();
@@ -236,67 +234,6 @@ class BattleServiceTest {
         ArgumentCaptor<BattleRoomEvent> eventCaptor = ArgumentCaptor.forClass(BattleRoomEvent.class);
         verify(messagingTemplate).convertAndSend(eq("/topic/room/ABC123"), eventCaptor.capture());
         assertThat(eventCaptor.getValue().type()).isEqualTo(BattleRoomEvent.EventType.ROOM_CANCELLED);
-    }
-
-    @Test
-    void submitAnswer_rejectsInvalidPayloadPrivately() {
-        battleService.submitAnswer("alice", "ABC123", new BattleAnswerRequest(0, null));
-
-        ArgumentCaptor<BattleSubmissionAck> invalidCaptor = ArgumentCaptor.forClass(BattleSubmissionAck.class);
-        verify(messagingTemplate).convertAndSendToUser(eq("alice"), eq("/queue/battle"), invalidCaptor.capture());
-        assertThat(invalidCaptor.getValue().accepted()).isFalse();
-        assertThat(invalidCaptor.getValue().reason()).contains("required");
-    }
-
-    @Test
-    void submitAnswer_awardsFlat100PointsAndMasksLiveLeaderboardAndAck() {
-        BattleRoom room = new BattleRoom("ABC123", alice, Category.DSA, Difficulty.EASY, 2, 180, 2);
-        ReflectionTestUtils.setField(room, "id", 10L);
-        room.setStatus(BattleRoom.RoomStatus.IN_PROGRESS);
-        Instant now = Instant.now();
-        room.setStartedAt(now.minusSeconds(2));
-        room.setMatchDeadline(now.plusSeconds(178));
-
-        BattleParticipant aliceP = new BattleParticipant(alice, true, true);
-        aliceP.setQuestionStartedAt(now.minusSeconds(2));
-        BattleParticipant bobP = new BattleParticipant(bob, false, true);
-        bobP.setQuestionStartedAt(now.minusSeconds(2));
-        room.addParticipant(aliceP);
-        room.addParticipant(bobP);
-
-        Question q = new Question("Binary search?", "O(1)", "O(log n)", "O(n)", "O(n^2)",
-                OptionChoice.B, "Halves search space", Category.DSA, Difficulty.EASY);
-        q.setId(100L);
-        BattleQuestion bq = new BattleQuestion(0, q);
-        bq.setId(500L);
-        room.addQuestion(bq);
-
-        when(userRepository.findByUsername("alice")).thenReturn(Optional.of(alice));
-        when(roomRepository.findByRoomCode("ABC123")).thenReturn(Optional.of(room));
-        when(participantRepository.findByRoomIdAndUserId(10L, alice.getId())).thenReturn(Optional.of(aliceP));
-        when(battleQuestionRepository.findByRoomIdAndQuestionOrder(10L, 0)).thenReturn(Optional.of(bq));
-        when(answerRepository.existsByBattleQuestionIdAndUserId(500L, alice.getId())).thenReturn(false);
-        when(roomRepository.save(room)).thenReturn(room);
-
-        battleService.submitAnswer("alice", "ABC123", new BattleAnswerRequest(1, OptionChoice.B));
-
-        ArgumentCaptor<BattleSubmissionAck> ackCaptor = ArgumentCaptor.forClass(BattleSubmissionAck.class);
-        verify(messagingTemplate).convertAndSendToUser(eq("alice"), eq("/queue/battle"), ackCaptor.capture());
-        BattleSubmissionAck ack = ackCaptor.getValue();
-        assertThat(ack.accepted()).isTrue();
-        assertThat(ack.questionNumber()).isEqualTo(1);
-        assertThat(ack.selectedOption()).isEqualTo("B");
-
-        assertThat(aliceP.getScore()).isEqualTo(100);
-        assertThat(aliceP.getCorrectAnswers()).isEqualTo(1);
-        assertThat(aliceP.getAnsweredCount()).isEqualTo(1);
-        assertThat(aliceP.isFinished()).isFalse();
-
-        ArgumentCaptor<BattleRoomEvent> eventCaptor = ArgumentCaptor.forClass(BattleRoomEvent.class);
-        verify(messagingTemplate).convertAndSend(eq("/topic/room/ABC123"), eventCaptor.capture());
-        assertThat(eventCaptor.getValue().type()).isEqualTo(BattleRoomEvent.EventType.PROGRESS_UPDATED);
-        // Live leaderboard hides scores until COMPLETED
-        assertThat(eventCaptor.getValue().leaderboard().get(0).score()).isEqualTo(0);
     }
 
     @Test
@@ -421,7 +358,7 @@ class BattleServiceTest {
         ArgumentCaptor<BattleRoomEvent> eventCaptor = ArgumentCaptor.forClass(BattleRoomEvent.class);
         verify(messagingTemplate).convertAndSend(eq("/topic/room/ABC123"), eventCaptor.capture());
         assertThat(eventCaptor.getValue().type()).isEqualTo(BattleRoomEvent.EventType.PROGRESS_UPDATED);
-        assertThat(eventCaptor.getValue().leaderboard()).allSatisfy((BattleLeaderboardEntry entry) ->
+        assertThat(eventCaptor.getValue().room().participants()).allSatisfy((BattleLeaderboardEntry entry) ->
                 assertThat(entry.score()).isZero()
         );
     }

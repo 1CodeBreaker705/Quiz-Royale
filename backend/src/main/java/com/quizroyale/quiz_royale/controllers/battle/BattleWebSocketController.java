@@ -1,6 +1,5 @@
 package com.quizroyale.quiz_royale.controllers.battle;
 
-import com.quizroyale.quiz_royale.dto.battle.BattleAnswerRequest;
 import com.quizroyale.quiz_royale.dto.battle.ReadyToggleRequest;
 import com.quizroyale.quiz_royale.dto.battle.StartBattleRequest;
 import com.quizroyale.quiz_royale.services.battle.BattleService;
@@ -46,15 +45,6 @@ public class BattleWebSocketController {
                 roomCode,
                 request != null ? request.excludeQuestionIds() : null
         );
-    }
-
-    @MessageMapping("/room/{roomCode}/answer")
-    public void submitAnswer(
-            @DestinationVariable String roomCode,
-            BattleAnswerRequest request,
-            Principal principal
-    ) {
-        battleService.submitAnswer(principal.getName(), roomCode, request);
     }
 
     @MessageExceptionHandler(ResponseStatusException.class)

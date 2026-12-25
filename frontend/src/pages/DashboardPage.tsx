@@ -252,7 +252,7 @@ export function DashboardPage() {
                     value={battleMaxPlayers}
                     onChange={(e) => setBattleMaxPlayers(Number(e.target.value))}
                   >
-                    {[2, 4, 6, 8].map((m) => (
+                    {[2, 4, 8, 16].map((m) => (
                       <option key={m} value={m}>
                         {m} players
                       </option>
