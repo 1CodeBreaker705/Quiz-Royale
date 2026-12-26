@@ -33,8 +33,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
-import org.springframework.web.socket.messaging.SessionConnectedEvent;
 import org.springframework.web.socket.messaging.SessionDisconnectEvent;
+import org.springframework.web.socket.messaging.SessionSubscribeEvent;
+import org.springframework.web.socket.messaging.SessionUnsubscribeEvent;
 
 import java.security.Principal;
 import java.security.SecureRandom;
@@ -44,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -62,6 +64,7 @@ public class BattleService {
 
     private static final int ROOM_CODE_LENGTH = 6;
     private static final String ROOM_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    private static final String ROOM_TOPIC_PREFIX = "/topic/room/";
     private static final int POINTS_PER_CORRECT = 100;
     private static final int LOCK_STRIPES = 1024;
     private static final Duration FINISHED_ROOM_TTL = Duration.ofMinutes(30);
@@ -90,7 +93,8 @@ public class BattleService {
     private final Object[] lockStripes = new Object[LOCK_STRIPES];
     private final ConcurrentHashMap<String, ScheduledFuture<?>> activeRoomTimers = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ScheduledFuture<?>> disconnectTimers = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, Set<String>> userActiveSessions = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Set<String>> roomUserActiveSessions = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ConcurrentHashMap<String, String>> sessionRoomSubscriptions = new ConcurrentHashMap<>();
 
     public BattleService(
             BattleRoomRepository roomRepository,
@@ -673,26 +677,57 @@ public class BattleService {
     // ── WEBSOCKET PRESENCE & GRACE PERIOD RECONNECTION ──────────────────────
 
     @EventListener
-    public void handleWebSocketConnected(SessionConnectedEvent event) {
+    public void handleRoomSubscribed(SessionSubscribeEvent event) {
         StompHeaderAccessor accessor = StompHeaderAccessor.wrap(event.getMessage());
         Principal userPrincipal = (event.getUser() != null) ? event.getUser() : accessor.getUser();
         String sessionId = accessor.getSessionId();
-        if (userPrincipal == null || sessionId == null) {
+        String subscriptionId = accessor.getSubscriptionId();
+        String roomCode = extractRoomCodeFromTopic(accessor.getDestination());
+        if (userPrincipal == null || sessionId == null || roomCode == null) {
             return;
         }
 
         String username = userPrincipal.getName();
-        userActiveSessions.computeIfAbsent(username, k -> ConcurrentHashMap.newKeySet()).add(sessionId);
+        String key = disconnectKey(roomCode, username);
 
-        List<BattleParticipant> active = participantRepository.findActiveParticipationsByUsername(
-                username, List.of(RoomStatus.WAITING, RoomStatus.IN_PROGRESS)
-        );
-        for (BattleParticipant bp : active) {
-            String code = bp.getRoom().getRoomCode();
-            cancelDisconnectTimer(code, username);
-            if (!bp.isConnected()) {
-                markParticipantReconnected(code, username);
+        if (subscriptionId != null) {
+            sessionRoomSubscriptions
+                    .computeIfAbsent(sessionId, k -> new ConcurrentHashMap<>())
+                    .put(subscriptionId, roomCode);
+        }
+        roomUserActiveSessions.compute(key, (k, sessions) -> {
+            if (sessions == null) {
+                sessions = ConcurrentHashMap.newKeySet();
             }
+            sessions.add(sessionId);
+            return sessions;
+        });
+
+        cancelDisconnectTimer(roomCode, username);
+        markParticipantReconnected(roomCode, username);
+    }
+
+    @EventListener
+    public void handleRoomUnsubscribed(SessionUnsubscribeEvent event) {
+        StompHeaderAccessor accessor = StompHeaderAccessor.wrap(event.getMessage());
+        Principal userPrincipal = (event.getUser() != null) ? event.getUser() : accessor.getUser();
+        String sessionId = accessor.getSessionId();
+        String subscriptionId = accessor.getSubscriptionId();
+        if (userPrincipal == null || sessionId == null || subscriptionId == null) {
+            return;
+        }
+
+        String[] detachedRoom = new String[1];
+        sessionRoomSubscriptions.computeIfPresent(sessionId, (k, subs) -> {
+            String roomCode = subs.remove(subscriptionId);
+            if (roomCode != null && !subs.containsValue(roomCode)) {
+                detachedRoom[0] = roomCode;
+            }
+            return subs.isEmpty() ? null : subs;
+        });
+
+        if (detachedRoom[0] != null) {
+            detachSessionFromRoom(detachedRoom[0], userPrincipal.getName(), sessionId);
         }
     }
 
@@ -705,22 +740,44 @@ public class BattleService {
             return;
         }
 
-        String username = userPrincipal.getName();
-        Set<String> sessions = userActiveSessions.get(username);
-        if (sessions != null) {
-            sessions.remove(sessionId);
-            if (!sessions.isEmpty()) {
-                return;
-            }
-            userActiveSessions.remove(username);
+        ConcurrentHashMap<String, String> subs = sessionRoomSubscriptions.remove(sessionId);
+        if (subs == null || subs.isEmpty()) {
+            return;
         }
 
-        List<BattleParticipant> active = participantRepository.findActiveParticipationsByUsername(
-                username, List.of(RoomStatus.WAITING, RoomStatus.IN_PROGRESS)
-        );
-        for (BattleParticipant bp : active) {
-            markParticipantDisconnected(bp.getRoom().getRoomCode(), username);
+        String username = userPrincipal.getName();
+        Set<String> roomCodes = new HashSet<>(subs.values());
+        for (String roomCode : roomCodes) {
+            detachSessionFromRoom(roomCode, username, sessionId);
         }
+    }
+
+    private void detachSessionFromRoom(String roomCode, String username, String sessionId) {
+        String key = disconnectKey(roomCode, username);
+        boolean[] becameEmpty = new boolean[1];
+        roomUserActiveSessions.computeIfPresent(key, (k, sessions) -> {
+            sessions.remove(sessionId);
+            if (sessions.isEmpty()) {
+                becameEmpty[0] = true;
+                return null;
+            }
+            return sessions;
+        });
+
+        if (becameEmpty[0]) {
+            markParticipantDisconnected(roomCode, username);
+        }
+    }
+
+    private String extractRoomCodeFromTopic(String destination) {
+        if (destination == null || !destination.startsWith(ROOM_TOPIC_PREFIX)) {
+            return null;
+        }
+        String rawCode = destination.substring(ROOM_TOPIC_PREFIX.length()).trim();
+        if (rawCode.isEmpty() || rawCode.contains("/")) {
+            return null;
+        }
+        return normalizeCode(rawCode);
     }
 
     private void markParticipantReconnected(String code, String username) {

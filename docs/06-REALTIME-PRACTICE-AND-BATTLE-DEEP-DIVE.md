@@ -24,7 +24,7 @@
 
 | Feature | Solo Practice | Multiplayer Battle |
 | --- | --- | --- |
-| **Backend file** | [PracticeService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L1-L282) | [BattleService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1-L1297) |
+| **Backend file** | [PracticeService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/practice/PracticeService.java#L1-L282) | [BattleService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1-L1354) |
 | **Frontend file** | [PracticePage.tsx](../frontend/src/pages/PracticePage.tsx#L1-L774) | [BattleRoomPage.tsx](../frontend/src/pages/BattleRoomPage.tsx#L1-L1169) |
 | **How they talk** | Normal HTTP requests only | Both HTTP requests and live STOMP WebSockets |
 | **Database tables** | `practice_sessions`, `practice_questions`, `user_category_stats` | `battle_rooms`, `battle_participants`, `battle_questions`, `battle_answers` |
@@ -135,9 +135,9 @@ Key parts inside [PracticeService.java](../backend/src/main/java/com/quizroyale/
 
 ## 5. How Battle Rooms Stay Safe When Players Click Together
 
-In a live room, many things can happen at the exact same second: two players clicking Next, someone disconnecting, and the match timer expiring. [BattleService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1-L1297) keeps data safe with **5 simple rules**:
+In a live room, many things can happen at the exact same second: two players clicking Next, someone disconnecting, and the match timer expiring. [BattleService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1-L1354) keeps data safe with **5 simple rules**:
 
-### Rule 1: `1024` Room Locks (`lockFor`, [`Lines 1078–1080`](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1078-L1080))
+### Rule 1: `1024` Room Locks (`lockFor`, [`Lines 1135–1137`](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1135-L1137))
 ```java
 private final Object[] lockStripes = new Object[LOCK_STRIPES]; // 1024 fixed lock objects
 
@@ -169,10 +169,10 @@ return response;
 ```
 Why? If we used `@Transactional` on the method instead of `TransactionTemplate`, the lock could open *before* the database finished saving, letting the next player read old scores. Sending STOMP updates **after** unlocking also keeps slow internet connections from blocking other requests.
 
-### Rule 4: `8` Background Timer Threads (`battle-scheduler`, [`Lines 85–89, 997–1006`](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L85-L89))
+### Rule 4: `8` Background Timer Threads (`battle-scheduler`, [`Lines 85–89, 1054–1063`](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L85-L89))
 When a match starts, `scheduleMatchTimeout` sets a timer for `matchDeadline` (shifted forward by `1.65s`). If everyone finishes early, `cancelRoomTimer` cancels it. When the server shuts down, `@PreDestroy` stops the timer threads cleanly.
 
-### Rule 5: Never Leak Answers or Other Players' Questions (`buildStateResponse`, [`Lines 1089–1175`](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1089-L1175))
+### Rule 5: Never Leak Answers or Other Players' Questions (`buildStateResponse`, [`Lines 1146–1232`](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1146-L1232))
 - Public broadcasts pass `viewerUserId = null`, so `questions` is `[]` and `review` is `[]`.
 - `BattleRoomEvent` sends player standings once inside `room.participants` (no duplicate `leaderboard` copy).
 - While `IN_PROGRESS`, `revealScores = false`, so every player's `score` and `correctAnswers` show as `0`.
@@ -235,24 +235,36 @@ sequenceDiagram
     end
 ```
 
-### Multi-Tab Safety Code ([`Lines 709–717`](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L709-L717))
+### Multi-Tab-Aware Per-Room Disconnect Safety ([`Lines 96–97, 680–770`](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L680-L770))
+`BattleService` tracks active WebSocket sessions **per `(roomCode, username)`** using two `ConcurrentHashMap`s (`Lines 96–97`):
+- `roomUserActiveSessions`: maps `ROOMCODE:username` to the set of WebSocket `sessionId`s subscribed to `/topic/room/ROOMCODE`.
+- `sessionRoomSubscriptions`: maps each `sessionId` to `{ subscriptionId -> roomCode }` so clean `UNSUBSCRIBE` and abrupt `DISCONNECT` frames both know which room(s) left.
+
+So if Alice has **Room A** in Tab 1 and **Room B** (or `/socket-test`) in Tab 2, closing Tab 1 immediately starts the `30s` grace timer for **Room A** without waiting on Tab 2. Only opening **Room A** in two tabs keeps Room A online when one tab closes:
 ```java
-String username = userPrincipal.getName();
-Set<String> sessions = userActiveSessions.get(username);
-if (sessions != null) {
-    sessions.remove(sessionId);
-    if (!sessions.isEmpty()) {
-        return; // Another browser tab is still open for this same user
+private void detachSessionFromRoom(String roomCode, String username, String sessionId) {
+    String key = disconnectKey(roomCode, username);
+    boolean[] becameEmpty = new boolean[1];
+    roomUserActiveSessions.computeIfPresent(key, (k, sessions) -> {
+        sessions.remove(sessionId);
+        if (sessions.isEmpty()) {
+            becameEmpty[0] = true;
+            return null; // Remove empty set atomically (no memory leak)
+        }
+        return sessions;
+    });
+
+    if (becameEmpty[0]) {
+        markParticipantDisconnected(roomCode, username);
     }
-    userActiveSessions.remove(username);
 }
 ```
 
-### How Players Are Ordered (`Lines 1177–1194`)
+### How Players Are Ordered (`Lines 1234–1251`)
 - **During the match (`sortLiveProgress`):** Finished players first -> more questions answered -> faster total answer time -> joined earlier. *(Does not reveal who is right!)*
 - **At the end (`sortFinalStandings`):** Higher score (`+100` each) -> faster `totalResponseTimeMs` -> joined earlier.
 
-### Deleting Finished Rooms Cleanly (`deleteRooms`, `Lines 973–993`)
+### Deleting Finished Rooms Cleanly (`deleteRooms`, `Lines 1030–1050`)
 `battle_answers` links to both `battle_questions` and `battle_participants`. Before deleting a room, `deleteRooms` cancels its timers, runs one bulk delete on `battle_answers` (`answerRepository.deleteByRoomIds`), and then deletes the room (which cascades to participants and questions).
 
 ---
@@ -300,7 +312,7 @@ Quiz Royale listens to real browser online/offline events in [useBattleSocket.ts
 
 ### Automated Tests for Battles
 - **[BattleServiceTest.java](../backend/src/test/java/com/quizroyale/quiz_royale/services/battle/BattleServiceTest.java#L1-L408) (`11` unit tests):** Room creation (up to `16` max players), tie-breakers, ready/start rules, 1-click `advanceQuestion`, leave/cleanup behavior.
-- **[BattleIntegrationTest.java](../backend/src/test/java/com/quizroyale/quiz_royale/BattleIntegrationTest.java#L1-L649) (`5` full tests):** Real HTTP + live STOMP clients, 1-click `POST /next`, `1s` disconnect grace and reconnect state restore, timeout finish, and unseen draws.
+- **[BattleIntegrationTest.java](../backend/src/test/java/com/quizroyale/quiz_royale/BattleIntegrationTest.java#L1-L662) (`5` full tests):** Real HTTP + live STOMP clients, 1-click `POST /next`, `1s` disconnect grace, per-room multi-tab safety, reconnect state restore, timeout finish, and unseen draws.
 - **[WebSocketFoundationIntegrationTest.java](../backend/src/test/java/com/quizroyale/quiz_royale/WebSocketFoundationIntegrationTest.java#L1-L154) (`2` full tests):** Bad JWT rejection on `CONNECT` and ping/pong echoes.
 
 ---

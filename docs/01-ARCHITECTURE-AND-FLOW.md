@@ -315,9 +315,9 @@ flowchart LR
 
 - **[DataInitializer.java](../backend/src/main/java/com/quizroyale/quiz_royale/config/DataInitializer.java#L1-L59):** Creates the `ADMIN` account only if neither the username nor email already exists (`Line 39`). Loads `1,000` starter questions from `classpath:data/questions-seed.csv` only if `app.seed.questions=true` and `questions` is empty (`Line 49`).
 - **[QuestionImportService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/question/QuestionImportService.java#L1-L293):**
-  - **Removes Excel's invisible start character (`\uFEFF`)** on `Lines 70–72` so Excel-saved CSVs pass header checks.
-  - **Checks duplicates in 1 database query (`Line 60`):** Loads all existing lowercase question texts into a `HashSet` once instead of running `1,000` separate `SELECT` queries.
-  - **Handles commas and quotes inside cells (`parseCsvLine`, `Lines 255–292`):** A simple `line.split(",")` breaks text like `"Atomicity, Consistency"`. `parseCsvLine` walks one character at a time tracking whether it is inside quotes (`inQuotes`), unescapes `""` to `"`, and flags unclosed quotes as `"Malformed CSV quotes"`.
+  - **BOM-safe header check (`Lines 70–72`):** Microsoft Excel often adds an invisible Byte Order Mark (`\uFEFF`) at the start of a CSV file, turning `questionText` into `\uFEFFquestionText` and breaking header checks. The importer strips a leading `\uFEFF` automatically.
+  - **Single-query duplicate detection (`Line 60`):** Calls `findAllLowercaseQuestionTexts()` once to load all existing lowercase question texts into a `HashSet` (`seenKeys`) instead of running `1` SQL query per row (`N` queries). Every uploaded row (and duplicates inside the same CSV) is checked in memory in `O(1)` time.
+  - **Quote-safe parsing (`parseCsvLine`, `Lines 255–292`):** A simple `line.split(",")` breaks text like `"Atomicity, Consistency"`. `parseCsvLine` walks one character at a time tracking whether it is inside quotes (`inQuotes`), preserves commas inside quotes, converts `""` to `"`, and flags unclosed quotes as `"Malformed CSV quotes"`.
   - **Accepts friendly category names (`Lines 213–241`):** Accepts `"C++"`, `"OS"`, `"OOP"`, `"CN"`, `"NETWORKS"`, `"SYS_DESIGN"`, `"DB"`, and `"DATABASES"`. Bad rows are listed in `invalidRows` while good rows are saved together with `saveAll` (`Lines 158–160`).
 
 ---

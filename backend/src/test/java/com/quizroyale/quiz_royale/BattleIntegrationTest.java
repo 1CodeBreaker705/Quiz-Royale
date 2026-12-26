@@ -476,10 +476,13 @@ class BattleIntegrationTest {
                 .andExpect(status().isOk());
 
         StompSession aliceStomp = connectWithToken(aliceToken);
+        StompSession aliceOtherTab = connectWithToken(aliceToken);
         StompSession bobStomp = connectWithToken(bobToken);
 
         BlockingQueue<BattleRoomEvent> bobEvents = new LinkedBlockingQueue<>();
 
+        aliceStomp.subscribe("/topic/room/" + roomCode, eventHandler(new LinkedBlockingQueue<>()));
+        aliceOtherTab.subscribe("/topic/pong", eventHandler(new LinkedBlockingQueue<>()));
         bobStomp.subscribe("/topic/room/" + roomCode, eventHandler(bobEvents));
 
         Thread.sleep(200);
@@ -492,7 +495,7 @@ class BattleIntegrationTest {
         BattleRoomStateResponse aliceState1 = fetchRoomState(roomCode, aliceToken);
         OptionChoice q1Correct = answersByQuestionText.get(aliceState1.currentQuestion().questionText());
 
-        // Alice answers Q1 and moves to Q2 via /next, then disconnects STOMP abruptly
+        // Alice answers Q1 and moves to Q2 via /next, then closes her battle tab while Tab 2 stays on /topic/pong
         mockMvc.perform(post("/api/battle/rooms/" + roomCode + "/next")
                         .header("Authorization", "Bearer " + aliceToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -500,6 +503,7 @@ class BattleIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.currentQuestion.questionNumber").value(2));
 
+        // Tab 2 on another topic/room must NOT keep Alice falsely online in this room
         aliceStomp.disconnect();
         BattleRoomEvent disconnectedEvent = awaitEvent(bobEvents, EventType.PLAYER_DISCONNECTED, 5);
         assertThat(disconnectedEvent.message()).contains("battle_alice disconnected");
@@ -515,10 +519,19 @@ class BattleIntegrationTest {
                 .andExpect(jsonPath("$.questions[0].selectedOption").value(q1Correct.name()));
 
         StompSession aliceReconnected = connectWithToken(aliceToken);
+        aliceReconnected.subscribe("/topic/room/" + roomCode, eventHandler(new LinkedBlockingQueue<>()));
         awaitEvent(bobEvents, EventType.PLAYER_RECONNECTED, 5);
 
-        // Both players now disconnect -> 1s grace period expires -> match cancels cleanly
+        // Opening a 2nd tab in the SAME room keeps Alice online when 1 tab closes
+        StompSession aliceSameRoomTab2 = connectWithToken(aliceToken);
+        aliceSameRoomTab2.subscribe("/topic/room/" + roomCode, eventHandler(new LinkedBlockingQueue<>()));
+        Thread.sleep(150);
         aliceReconnected.disconnect();
+        assertThat(bobEvents.poll(350, TimeUnit.MILLISECONDS)).isNull();
+
+        // Last tab in this room closes + Bob closes -> 1s grace period expires -> match cancels cleanly
+        aliceSameRoomTab2.disconnect();
+        aliceOtherTab.disconnect();
         bobStomp.disconnect();
 
         Thread.sleep(1500);

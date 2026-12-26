@@ -161,7 +161,7 @@ Line-by-line:
 ### 3.4 `Optional`, Streams, and Date/Time Types
 
 - **`Optional<T>`:** Forces you to decide what happens when a database search finds nothing (for example: `.orElseThrow(...)` returns a `404 Not Found` error, and `.orElse(null)` returns `null`).
-- **Streams:** Short syntax to filter or sort lists. Here is how Battle Mode sorts final rankings in [BattleService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1177-L1184):
+- **Streams:** Short syntax to filter or sort lists. Here is how Battle Mode sorts final rankings in [BattleService.java](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1234-L1241):
   ```java
   return room.getParticipants().stream()
           .sorted(Comparator
@@ -196,7 +196,7 @@ A **thread** is a single worker inside the Java server running one piece of code
    ```
    - **Why it exists:** Normal web requests only run when a browser sends something. If every player sits idle when the match timer hits `00:00`, or if a player closes their tab and stays gone past `30` seconds, the server needs its own timers to end the match or update the room.
    - **Why `8` threads is enough for hundreds of rooms:** A scheduled timer sits idle until the exact second it is due. A `"battle-scheduler"` thread only wakes up for a few milliseconds to finish the task, then moves on.
-   - **Why `setDaemon(true)`:** Java refuses to stop if normal threads are still running. Marking timer threads as daemon threads (and calling `scheduler.shutdownNow()` in `@PreDestroy` at [Lines 120–123](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L120-L123)) lets the server exit cleanly when you stop or redeploy it.
+   - **Why `setDaemon(true)`:** Java refuses to stop if normal threads are still running. Marking timer threads as daemon threads (and calling `scheduler.shutdownNow()` in `@PreDestroy` at [Lines 124–127](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L124-L127)) lets the server exit cleanly when you stop or redeploy it.
 
 <details>
 <summary>Optional extra technical detail (how Tomcat waits on idle sockets)</summary>
@@ -213,7 +213,7 @@ Suppose Alice and Bob are in room `K7M2P9`. At the exact same moment:
 
 Without a lock, both could see the room as still running, calculate ranks twice, or send `MATCH_COMPLETED` twice.
 
-In [BattleService.java Lines 1078–1080](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1078-L1080), the server creates **1024 small lock objects** at startup and maps each room code to one of them:
+In [BattleService.java Lines 1135–1137](../backend/src/main/java/com/quizroyale/quiz_royale/services/battle/BattleService.java#L1135-L1137), the server creates **1024 small lock objects** at startup and maps each room code to one of them:
 ```java
 return lockStripes[Math.floorMod(code.hashCode(), 1024)];
 ```
@@ -232,7 +232,7 @@ Java's `String.hashCode()` can return a negative number. Using `hashCode() % 102
 
 ### 4.3 `ConcurrentHashMap`, `volatile`, and Database Unique Rules
 
-- **`ConcurrentHashMap`:** A normal `HashMap` can break or crash if two threads edit it at the same time. `BattleService` uses `ConcurrentHashMap` for `activeRoomTimers`, `disconnectTimers`, and `userActiveSessions`.
+- **`ConcurrentHashMap`:** A normal `HashMap` can break or crash if two threads edit it at the same time. `BattleService` uses `ConcurrentHashMap` for `activeRoomTimers`, `disconnectTimers`, `roomUserActiveSessions`, and `sessionRoomSubscriptions`.
 - **`volatile` ([JwtService.java Lines 25–26](../backend/src/main/java/com/quizroyale/quiz_royale/services/user/JwtService.java#L25-L26)):** Ensures that once one thread saves the decoded JWT signing key into `cachedSigningKey`, every other thread immediately sees the updated value.
 - **Database `@UniqueConstraint`:** Even beyond Java locks, SQL itself blocks duplicate rows (for example, one player cannot save two answers for the same battle question).
 
@@ -253,7 +253,7 @@ Spring Boot mainly does **three things** for this project:
 
 In [QuizRoyaleApplication.java](../backend/src/main/java/com/quizroyale/quiz_royale/QuizRoyaleApplication.java#L7-L13):
 1. **`@SpringBootApplication`:** Automatically sets up Tomcat, JSON handling, database connections, security, and WebSockets based on `build.gradle`. It also scans our Java files and creates one shared instance (**bean**) of each `@Configuration`, `@RestController`, `@Controller`, `@Service`, and `@Repository` class.
-2. **`@EnableScheduling`:** Lets `@Scheduled` cleanup methods in `PracticeService` (`Line 252`) and `BattleService` (`Line 933`) run automatically every `15` minutes.
+2. **`@EnableScheduling`:** Lets `@Scheduled` cleanup methods in `PracticeService` (`Line 252`) and `BattleService` (`Line 990`) run automatically every `15` minutes.
 
 ### 5.2 Constructor Injection (How Classes Receive What They Need)
 
@@ -426,7 +426,40 @@ sequenceDiagram
     BRK-->>C: "Deliver update to everyone in room K7M2P9"
 ```
 
-- **Why `SimpleBroker` instead of RabbitMQ or Redis?** `SimpleBroker` keeps subscriber lists in memory inside our single Java server. There is no extra message server to pay for or manage. (If you ever run `2+` backend servers at the same time later, you would switch to an external broker like RabbitMQ.)
+- **Why `SimpleBroker` instead of RabbitMQ or Redis?** `SimpleBroker` keeps subscriber lists in memory inside our single Java server. There is no extra message server to pay for or manage.
+
+### Why 2+ Backend Servers Need a Shared Broker (Scaling Later)
+
+If you ever run **2 backend servers** behind a load balancer, Server A's RAM and Server B's RAM are separate:
+
+```mermaid
+flowchart LR
+    Alice["Alice"] -->|"Open WebSocket"| A["Server A (RAM: Alice subscribed)"]
+    Bob["Bob"] -->|"Open WebSocket"| B["Server B (RAM: Bob subscribed)"]
+    A -.->|"Cannot reach Bob's socket on Server B"| B
+```
+
+1. Alice subscribes to `/topic/room/K7M2P9` inside **Server A's** `SimpleBroker`.
+2. Bob subscribes to `/topic/room/K7M2P9` inside **Server B's** `SimpleBroker`.
+3. When Alice clicks **Next** on Server A, Server A only sends `PROGRESS_UPDATED` to sockets inside Server A's RAM — **Bob never receives it**.
+
+With a shared external broker (**Redis Pub/Sub** or **RabbitMQ**), both servers receive the message and forward it to their connected players:
+
+```mermaid
+flowchart LR
+    Alice["Alice"] --> A["Server A"]
+    Bob["Bob"] --> B["Server B"]
+    A -->|"Publish PROGRESS_UPDATED"| BRK["Shared Broker (Redis or RabbitMQ)"]
+    BRK -->|"Forward to Server A"| A
+    BRK -->|"Forward to Server B"| B
+```
+
+- **Why not sticky sessions?** Normal sticky sessions pin one *user* to a server, not an entire room. Pinning by room code complicates routing and drops everyone in that room if that server restarts.
+- **Other Quiz Royale data stored in one server's RAM:** Moving to 2+ servers would also replace:
+  1. **`lockStripes`** (`synchronized` only locks threads inside one JVM -> switch to PostgreSQL row locks or Redis distributed locks).
+  2. **`activeRoomTimers` / `disconnectTimers`** (in-memory `ScheduledExecutorService` -> move to shared scheduled jobs or Redis expiry).
+  3. **`roomUserActiveSessions` / `sessionRoomSubscriptions`** (tracks multi-tab WebSocket sessions per room and user — see [06 § 6](06-REALTIME-PRACTICE-AND-BATTLE-DEEP-DIVE.md#multi-tab-aware-per-room-disconnect-safety-lines-9697-680770) -> move to Redis).
+
 - **Why use both REST and STOMP?** Creating rooms, joining, and saving `Next Question` work best over normal HTTP REST because the caller immediately gets back its own private `questions[]` list and clear HTTP error codes (`400`, `403`, `409`). STOMP is used to push live room events to everyone at once.
 
 ---
